@@ -537,6 +537,9 @@ func cmdGet(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
+	if err := spec.CheckOperation("get"); err != nil {
+		return fatalf(2, "%v", err)
+	}
 	if spec.Kind == source.KindLocal {
 		return runLocalGet(p, spec, ref, *format, *reveal)
 	}
@@ -901,6 +904,9 @@ func runExecCore(opts execOptions) int {
 		if err != nil {
 			return fatalfTo(opts.Stderr, 1, "%v", err)
 		}
+	}
+	if err := spec.CheckOperation("exec"); err != nil {
+		return fatalfTo(opts.Stderr, 2, "%v", err)
 	}
 	if spec.Kind == source.KindLocal {
 		return runLocalExec(p, opts, spec)

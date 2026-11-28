@@ -533,6 +533,9 @@ func cmdMCP(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
+	if err := spec.CheckOperation("mcp"); err != nil {
+		return fatalf(2, "%v", err)
+	}
 	exec.DisableCoreDumps()
 	serveMCP(os.Stdin, os.Stdout, p, spec)
 	return 0

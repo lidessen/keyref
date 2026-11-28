@@ -16,13 +16,6 @@ import (
 	"github.com/lidessen/keyref/cli/internal/source"
 )
 
-func selectedSource(flagName string) string {
-	if name := strings.TrimSpace(flagName); name != "" {
-		return name
-	}
-	return strings.TrimSpace(os.Getenv(source.EnvSource))
-}
-
 // Unlike the built-in names, an initialized vault or a signed-in account
 // represents an actual storage location.
 func activeDiskSources(p config.Paths, includeSync bool) ([]source.Spec, error) {
@@ -98,16 +91,22 @@ func activeRemote(p config.Paths) (*remoteClient, error) {
 }
 
 func writableSource(p config.Paths, override string) (source.Spec, *remoteClient, error) {
-	if name := selectedSource(override); name != "" {
-		if name == source.RemoteName {
+	spec, selected, err := source.SelectedForDiscovery(p, override)
+	if err != nil {
+		return source.Spec{}, nil, err
+	}
+	if selected {
+		if err := spec.CheckOperation("set"); err != nil {
+			return source.Spec{}, nil, err
+		}
+		if spec.Kind == source.KindRemote {
 			c, err := loadRemoteSource(p)
 			if errors.Is(err, keyring.ErrNotFound) {
 				err = errors.New("sign in with keyref remote login")
 			}
 			return source.Spec{}, c, err
 		}
-		spec, err := resolveSource(p, name)
-		return spec, nil, err
+		return spec, nil, nil
 	}
 	specs, err := activeDiskSources(p, false)
 	if err != nil {
@@ -143,21 +142,27 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 	var specs []source.Spec
 	var c *remoteClient
 	var err error
-	switch name := selectedSource(override); name {
-	case source.RemoteName:
-		c, err = loadRemoteSource(p)
-		if err != nil {
-			return remoteSessionError(err)
-		}
-	case "":
+	spec, selected, err := source.SelectedForDiscovery(p, override)
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
+	if !selected {
 		specs, err = activeDiskSources(p, true)
 		if err == nil {
 			c, err = activeRemote(p)
 		}
-	default:
-		var spec source.Spec
-		spec, err = resolveSource(p, name)
-		specs = []source.Spec{spec}
+	} else {
+		if err := spec.CheckOperation("list"); err != nil {
+			return fatalf(1, "%v", err)
+		}
+		if spec.Kind == source.KindRemote {
+			c, err = loadRemoteSource(p)
+			if err != nil {
+				return remoteSessionError(err)
+			}
+		} else {
+			specs = []source.Spec{spec}
+		}
 	}
 	if err != nil {
 		return fatalf(1, "%v", err)

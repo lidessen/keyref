@@ -83,8 +83,9 @@ func Path(p config.Paths) string { return filepath.Join(p.Dir, FileName) }
 
 func builtins(p config.Paths) map[string]Entry {
 	return map[string]Entry{
-		LocalName: {Kind: KindLocal, Path: filepath.Join(p.Dir, "local.db")},
-		SyncName:  {Kind: KindSync},
+		LocalName:  {Kind: KindLocal, Path: filepath.Join(p.Dir, "local.db")},
+		SyncName:   {Kind: KindSync},
+		RemoteName: {Kind: KindRemote},
 	}
 }
 
@@ -186,6 +187,32 @@ func Resolve(p config.Paths, override string) (Spec, error) {
 	return Spec{Name: name, Kind: entry.Kind, Path: entry.Path}, nil
 }
 
+// SelectedForDiscovery selects an explicit source or a configured remote
+// default. An implicit local or sync default retains multi-source discovery.
+func SelectedForDiscovery(p config.Paths, override string) (Spec, bool, error) {
+	explicit := strings.TrimSpace(override) != "" || strings.TrimSpace(os.Getenv(EnvSource)) != ""
+	spec, err := Resolve(p, override)
+	if err != nil {
+		return Spec{}, false, err
+	}
+	return spec, explicit || spec.Kind == KindRemote, nil
+}
+
+// CheckOperation rejects operations that have no implementation for a source.
+func (s Spec) CheckOperation(operation string) error {
+	if s.Kind == KindRemote {
+		switch operation {
+		case "list", "set":
+			return nil
+		case "get", "exec":
+			return fmt.Errorf("%s is not supported for source %q; use keyref remote %s", operation, s.Name, operation)
+		case "mcp":
+			return fmt.Errorf("mcp is not supported for source %q", s.Name)
+		}
+	}
+	return nil
+}
+
 // Specs lists every source, sorted by name.
 func (c *Config) Specs() []Spec {
 	out := make([]Spec, 0, len(c.Sources))
@@ -217,7 +244,7 @@ func Add(p config.Paths, name, path string) (Spec, error) {
 	if !validName(name) {
 		return Spec{}, fmt.Errorf("%w: a source name is 1 to 32 characters of a-z, 0-9, '-' or '_'", ErrInvalid)
 	}
-	if _, built := builtins(p)[name]; built || name == RemoteName {
+	if _, built := builtins(p)[name]; built {
 		return Spec{}, fmt.Errorf("%w: %q", ErrBuiltIn, name)
 	}
 	var spec Spec

@@ -8,7 +8,7 @@
 
 ## 0. 当前目标（2026-11-19）
 
-把工程收敛到 **lib + cli**，owner app 与审批暂缓，server 保持冻结。
+把工程收敛到 **lib + cli**，owner app 与审批暂缓，paired sync 服务保持冻结，独立的账号库可选启用。
 
 当前目标（完成后再进入下一项）：
 
@@ -19,14 +19,13 @@
 
 下一项目标，尚未设计完成，不当作既定方案：
 
-- remote 读写：自部署 `keyref-server` + CLI 配置 remote 端点 + GitHub 登录后可读写。
-- 待拍板：remote 路径的根密钥归谁（CLI 侧 E2E / server 持钥 / 其他）。这项决定会改动 §16 不变量与威胁模型，必须先定再实现。
+- remote 账号库已提供：自部署 `keyref-server`、配置端点并通过 GitHub 登录后，可使用独立的 `accountvault` 读写和环境注入。服务器运营方持有该库密钥；这与 owner 持有根密钥的 paired sync 是不同信任模型。
 
 ## 1. 战略目标
 
 - 要解决的问题：agent 使用凭证时，值容易进入对话、命令参数、日志、计划或回执。
 - 目标状态：成为本机及 Neowind、Workcells 的凭证底座；人管理秘密，agent 只传 source/ref，Keyref 将值交给受信消费者并脱敏捕获的输出；需要人工授权的秘密由 owner 客户端批准（该客户端暂缓，计划走 WebView）。
-- 不做什么：不做多租户、团队共享或通用秘密编排平台；服务器不解密，不提供明文搜索或主密钥恢复。
+- 不做什么：不做多租户、团队共享或通用秘密编排平台；paired sync 服务器不解密；可选账号库由服务器持钥，不能声称服务器无法接触明文。
 - 判断走对的标准：正常使用无需把值交给模型；失败在取值/启动前尽早拒绝；授权、撤销和残余能力有准确说明，不能用本地便利策略代替权限隔离。
 
 ## 2. 组织架构
@@ -37,6 +36,7 @@
 | 本地库 | 离线加密 SQLite、meta、Use/Stat/List | 不承担审批、远程审计或项目身份认证 | [lib/local](lib/local/) | 可用 |
 | 独立 lib | 导出本地库与执行引擎（引擎用自有策略类型，不依赖 CLI internal） | 错误按 §17.7 分类，`Error()` 只出安全文本 | [lib](lib/) | 可用 |
 | 同步服务 | 保存密文、设备状态、授予与审计信封，检查形状和配额 | 不接触名字、ref 或明文；暂停新增同步协议功能 | [server](server/) | 冻结 |
+| 账号库 | GitHub 登录与独立的 `accountvault` 读写 | 服务器持有库密钥，信任服务器运营方；不属于 paired sync | [server](server/README.md#github-account-vault) | 可选 |
 | 共享协议 | HKDF/AEAD/HPKE、签名誊本与黄金向量 | 不包含 UI 或消费端策略 | [proto](proto/)、[vectors](tools/vectordump/testdata/vectors.json) | 可用 |
 | Owner app | VMK、条目加密、目录签名、批准与撤销 | 不把 VMK 交给 CLI | 暂缓（WebView 方向） | 未实现 |
 | Android 采集端 | source device 的短信捕获、加密与上传 | 不读取其他条目、不批准消费 | 已移除 | 移除 |
@@ -56,22 +56,22 @@
 
 ## 5. 核心机制与命令
 
-- **数据流**：agent 提交 ref → CLI 查 meta、检查策略 → local 解密或 sync 授予/审批（冻结）→ 受信子进程得到值 → 被捕获的 stdout/stderr 脱敏后返回 agent。
-- **状态归属**：local 主密钥在 OS keyring 或显式环境覆盖；sync 的 VMK 在已暂缓的 owner 侧。服务器只是密文中继。source 按 `--vault` → `KEYREF_SOURCE` → 配置默认 → `local` 选择。
+- **数据流**：agent 提交 ref → CLI 查 meta、检查策略 → local 解密、remote 账号库取值，或 sync 授予/审批（冻结）→ 受信子进程得到值 → 被捕获的 stdout/stderr 脱敏后返回 agent。
+- **状态归属**：local 主密钥在 OS keyring 或显式环境覆盖；sync 的 VMK 在已暂缓的 owner 侧。paired sync 的服务器只是密文中继；remote 账号库的密钥由服务器持有。source 按 `--vault` → `KEYREF_SOURCE` → 配置默认 → `local` 选择。
 - **meta/secret 分离**：本地两种密文使用不同钥匙和 AAD；默认 get/list 不解 secret。旧库的真实 meta 在已授权 Use 时回填，不能伪造原写入时间或覆盖并发写入。
 - **策略边界**：非空 allowCommands 是名字白名单；本地空列表才用内置拒绝名单。allowedHosts 解析 argv 中 URL 的真实 hostname，不约束配置内 endpoint 或网络重定向。
-- **关键不变量**：服务端无明文/ref；sync 无 reveal；配对初始授予为空；approval key 不落 CLI 缓存；验签后再落盘；策略拒绝不启动子进程；脱敏失败关闭。local 显式 reveal 是单独例外。
+- **关键不变量**：paired sync 服务端无明文/ref；sync 无 reveal；配对初始授予为空；approval key 不落 CLI 缓存；验签后再落盘；策略拒绝不启动子进程；脱敏失败关闭。local 显式 reveal 是单独例外。
 
 | 命令 / 接口 | 用途 | 状态 | 证据 |
 | --- | --- | --- | --- |
 | `keyref init` / `set <ref>` / `delete <ref>` | 本地创建与写入，set 从 stdin 收值并写条目策略 | 可用 | [CLI](cli/README.md) |
 | `keyref import-env --file PATH --map NAME=REF` | 显式选择本地变量，整批写入并保留已有策略 | 可用 | [CLI](cli/README.md#importing-selected-environment-variables) |
-| `keyref list` / `get <ref>` | local/sync 的加密 meta 与掩码；local reveal 需控制终端确认 | 可用 | [设计 §17](docs/design.md) |
+| `keyref list` / `get <ref>` | local/sync 的加密 meta 与掩码；list 支持 remote，get 使用 `keyref remote get`；local reveal 需控制终端确认 | 可用 | [设计 §17](docs/design.md) |
 | `keyref exec --env NAME=REF -- <argv>` | 环境注入；另支持 stdin、fd、pty；捕获输出脱敏 | 可用 | [CLI](cli/README.md)、[e2e](cli/e2e/) |
 | `keyref source list\|default\|add\|remove` | 配置凭据来源 | 可用 | [CLI](cli/README.md) |
 | `keyref pair` / `session` / `sync` / `status` | 配对、会话、同步与状态；owner app 缺位，冻结 | 冻结 | [CLI](cli/README.md) |
 | `keyref lock` / `unlock` | 本机阻止或恢复解包 | 可用 | [CLI](cli/README.md) |
-| `keyref mcp [--vault NAME]` | stdio list/get/exec；启动时选定 source 并固定整个会话 | 可用 | [设计 §17.5](docs/design.md)、[e2e](cli/e2e/mcp_local_test.go) |
+| `keyref mcp [--vault NAME]` | stdio list/get/exec；启动时固定 local 或 sync source，remote 暂不支持 | 可用 | [设计 §17.5](docs/design.md)、[e2e](cli/e2e/mcp_local_test.go) |
 | `keyref decider run` | owner 委派范围内的 SMS 自动批准；随安卓采集端冻结 | 冻结 | [设计 §14.8](docs/design.md) |
 
 ## 6. 变化、风险与健康

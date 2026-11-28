@@ -222,3 +222,45 @@ func TestLocalExecOptInAndLoginEntry(t *testing.T) {
 		t.Fatalf("entry: %+v", e)
 	}
 }
+
+func TestRemoteSourceCommandContract(t *testing.T) {
+	mcpTestEnv(t)
+	p := mustPaths()
+	if err := source.SetDefault(p, source.RemoteName); err != nil {
+		t.Fatal(err)
+	}
+	for _, selection := range []struct {
+		name string
+		env  string
+		flag []string
+	}{
+		{"flag", "local", []string{"--vault", "remote"}},
+		{"environment", "remote", nil},
+		{"default", "", nil},
+	} {
+		t.Run(selection.name, func(t *testing.T) {
+			t.Setenv(source.EnvSource, selection.env)
+			for _, tc := range []struct {
+				name string
+				run  func([]string) int
+				args []string
+				want string
+			}{
+				{"list", cmdList, nil, "sign in"},
+				{"get", cmdGet, []string{"example"}, "get is not supported for source \"remote\""},
+				{"set", cmdSet, []string{"example"}, "sign in"},
+				{"exec", cmdExec, []string{"--", "true"}, "exec is not supported for source \"remote\""},
+				{"mcp", cmdMCP, nil, "mcp is not supported for source \"remote\""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					args := append(append([]string{}, selection.flag...), tc.args...)
+					var code int
+					out := captureStderr(t, func() { code = tc.run(args) })
+					if code == 0 || !strings.Contains(out, tc.want) {
+						t.Fatalf("exit %d, stderr %q; want %q", code, out, tc.want)
+					}
+				})
+			}
+		})
+	}
+}

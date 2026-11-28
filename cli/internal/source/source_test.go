@@ -208,10 +208,10 @@ func TestSpecsAreSortedAndIncludeBuiltins(t *testing.T) {
 		t.Fatal(err)
 	}
 	specs := cfg.Specs()
-	if len(specs) != 3 {
+	if len(specs) != 4 {
 		t.Fatalf("specs = %+v", specs)
 	}
-	if specs[0].Name != LocalName || specs[1].Name != SyncName || specs[2].Name != "work" {
+	if specs[0].Name != LocalName || specs[1].Name != RemoteName || specs[2].Name != SyncName || specs[3].Name != "work" {
 		t.Fatalf("order = %+v", specs)
 	}
 }
