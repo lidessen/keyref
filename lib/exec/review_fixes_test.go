@@ -123,14 +123,18 @@ func TestLazyResolutionUsedOnSuccess(t *testing.T) {
 // ---- review fix: per-item policy intersection (§7.3) ----
 
 func TestMultiItemCommandPolicyIsIntersection(t *testing.T) {
-	// Item a whitelists sh; item b has the default deny-shells
+	shell, err := ResolveCommand([]string{"sh"}, os.Getenv("PATH"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Item a whitelists the resolved shell; item b has the default deny-shells
 	// policy. Both secrets injected → sh must be rejected: a's
 	// whitelist never unlocks b's secret.
 	req := &Request{
 		EnvRefs: []string{"KA=a", "KB=b"},
 		Argv:    []string{"sh", "-c", "echo hi"},
 		Refs: map[string]*ResolvedRef{
-			"a": mkRefPolicy(t, "a", fxSecret, []string{"sh"}, nil),
+			"a": mkRefPolicy(t, "a", fxSecret, shell.Layers, nil),
 			"b": mkRefPolicy(t, "b", fxSecret, nil, nil),
 		},
 	}
@@ -143,11 +147,11 @@ func TestMultiItemCommandPolicyIsIntersection(t *testing.T) {
 		EnvRefs: []string{"KA=a"},
 		Argv:    []string{"sh", "-c", "echo hi"},
 		Refs: map[string]*ResolvedRef{
-			"a": mkRefPolicy(t, "a", fxSecret, []string{"sh"}, nil),
+			"a": mkRefPolicy(t, "a", fxSecret, shell.Layers, nil),
 		},
 	}
-	if code, _, _ := runReq(req2); code != 0 {
-		t.Fatalf("single whitelisted item rejected: exit %d", code)
+	if code, _, stderr := runReq(req2); code != 0 {
+		t.Fatalf("single whitelisted item rejected: exit %d: %s", code, stderr)
 	}
 }
 

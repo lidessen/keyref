@@ -70,8 +70,12 @@ func TestDenyListRejectsShellsAndDumps(t *testing.T) {
 func TestAllowCommandsWhitelistOverridesDeny(t *testing.T) {
 	// A whitelisted name overrides the default denial
 	// (design.md §7.3).
-	shOnly := Policy{AllowCommands: []string{"sh"}}
-	_, err := CheckCommand([]string{"sh"}, os.Getenv("PATH"), shOnly)
+	shell, err := ResolveCommand([]string{"sh"}, os.Getenv("PATH"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shOnly := Policy{AllowCommands: shell.Layers}
+	_, err = CheckCommand([]string{"sh"}, os.Getenv("PATH"), shOnly)
 	if err != nil {
 		t.Fatalf("whitelisted sh rejected: %v", err)
 	}
@@ -79,6 +83,25 @@ func TestAllowCommandsWhitelistOverridesDeny(t *testing.T) {
 	_, err = CheckCommand([]string{"ls"}, os.Getenv("PATH"), shOnly)
 	if !isPolicyErr(err) {
 		t.Fatalf("non-whitelisted ls accepted: %v", err)
+	}
+}
+
+func TestWhitelistUsesSymlinkTargetName(t *testing.T) {
+	dir := t.TempDir()
+	target := writeScript(t, dir, "dash", "#!"+truePath(t)+"\n", 0o755)
+	link := filepath.Join(dir, "sh")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckCommand([]string{link}, os.Getenv("PATH"), Policy{AllowCommands: []string{"sh"}}); !isPolicyErr(err) {
+		t.Fatalf("symlink name allowed instead of target: %v", err)
+	}
+	resolved, err := ResolveCommand([]string{link}, os.Getenv("PATH"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckCommand([]string{link}, os.Getenv("PATH"), Policy{AllowCommands: resolved.Layers}); err != nil {
+		t.Fatalf("resolved layers rejected: %v", err)
 	}
 }
 
