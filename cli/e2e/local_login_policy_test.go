@@ -6,10 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	keyrefexec "github.com/lidessen/keyref/lib/exec"
 )
 
 func TestLocalLoginAndPolicyOptIn(t *testing.T) {
@@ -49,7 +52,19 @@ func TestLocalLoginAndPolicyOptIn(t *testing.T) {
 		t.Fatalf("relative login path: %d", r.code)
 	}
 	if python, err := exec.LookPath("python3"); err == nil {
-		if r = localRun(t, env, password, "set", "python-secret", "--allow-command", "python3"); r.code != 0 {
+		python, err = filepath.Abs(python)
+		if err != nil {
+			t.Fatalf("absolute python path: %v", err)
+		}
+		resolved, err := keyrefexec.ResolveCommand([]string{python}, os.Getenv("PATH"))
+		if err != nil {
+			t.Fatalf("resolve python: %v", err)
+		}
+		setArgs := []string{"set", "python-secret"}
+		for _, layer := range resolved.Layers {
+			setArgs = append(setArgs, "--allow-command", layer)
+		}
+		if r = localRun(t, env, password, setArgs...); r.code != 0 {
 			t.Fatal(r.stderr)
 		}
 		r = localRun(t, env, "", "exec", "--env", "K=python-secret", "--", python, "-c", "import os; print(os.environ['K'])")
