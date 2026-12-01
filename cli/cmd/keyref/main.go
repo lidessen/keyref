@@ -111,6 +111,8 @@ func dispatch(cmd string, args []string) int {
 		return cmdSet(args)
 	case "import-env":
 		return cmdImportEnv(args)
+	case "rename":
+		return cmdRename(args)
 	case "delete":
 		return cmdDelete(args)
 	case "list":
@@ -152,9 +154,11 @@ commands:
   set <ref> [--vault NAME]
                           store stdin in the selected or only writable vault
   import-env              import selected variables into a local vault
-  get <ref> [--format json] [--reveal]
-                          one entry; masked by default, --reveal prints the
-                          raw secret bytes (local sources only)
+  get <ref> [--format text|json | --reveal]
+                          show masked metadata; --reveal writes raw bytes
+                          after terminal confirmation (local sources only)
+  rename <old-ref> <new-ref> [--vault NAME]
+                          rename a local entry without overwriting another
   delete <ref>            delete an entry from a local source
   list [--type TYPE] [--url HOST] [--format json]  list entries across configured vaults
   exec [flags] -- <argv>  run a command with injected secrets
@@ -194,7 +198,8 @@ exec flags:
   --pass NAME               forward NAME from the caller environment
   --stdin REF               write the secret to the child's stdin
   --stdin-login REF         write a login item's username and value as two
-                            stdin lines, in that order, to an absolute command
+                            stdin lines to an absolute command explicitly
+                            allowed by the item
   --fd N=REF --fd-template T | --fd-raw
                             write the (rendered) secret to fd N
   --allow-argv              allow {{keyref:REF}} placeholders in argv;
@@ -520,8 +525,8 @@ func printEntry(e *meta.Entry, format string) int {
 
 func cmdGet(args []string) int {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
-	format := fs.String("format", "text", "text | json")
-	reveal := fs.Bool("reveal", false, "print the raw secret bytes (local sources only)")
+	format := fs.String("format", "text", "masked metadata as text or json")
+	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local only; incompatible with --format json)")
 	sourceName := fs.String("vault", "", "vault to operate on")
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
@@ -529,7 +534,13 @@ func cmdGet(args []string) int {
 		return parseExit(err)
 	}
 	if len(rest) != 1 {
-		return fatalf(2, "usage: keyref get <ref> [--format json] [--reveal] [--vault NAME]")
+		return fatalf(2, "usage: keyref get <ref> [--format text|json | --reveal] [--vault NAME]")
+	}
+	if *format != "text" && *format != "json" {
+		return fatalf(2, "--format must be text or json")
+	}
+	if *reveal && *format == "json" {
+		return fatalf(2, "--reveal writes raw bytes and cannot be combined with --format json")
 	}
 	ref := rest[0]
 	p := mustPaths()

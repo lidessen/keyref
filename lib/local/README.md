@@ -12,6 +12,12 @@ require an absolute path inside an existing private directory. The store file
 is created with mode 0600. A missing key does not initialize a store. Recovery
 of a lost key is not provided.
 
+`Open` can read vaults created by `keyref init` and entries written by
+`keyref set`. Pass the CLI's vault path and the matching master key. The CLI
+resolves its own vault selection and obtains the key from the OS keyring or
+`KEYREF_LOCAL_MASTER`. `Open` takes those inputs from its caller. For a login
+entry, `UseLogin` provides the username and password inside one callback.
+
 `Put`, `Use`, `Stat` and `Delete` accept a reference; `List` enumerates metadata. `Put` refuses a
 ref outside the design §6.1 grammar (`ValidRef`), takes `PutOptions`
 (description, allowedHosts) and reports whether it created a new
@@ -25,6 +31,12 @@ A `Use` already decrypted may continue its callback after `Close` returns;
 closing or revoking access cannot undo an operation already in flight. Wiping
 is best effort: Go, the cryptographic implementation and same-user processes
 can retain or access data; this library is not an OS sandbox.
+
+`Rename(ctx, oldRef, newRef)` moves an entry to an unused ref in the same
+vault in one transaction. It preserves the value, metadata and execution
+policy and counts as one write. If the destination exists, it returns
+`ErrEntryExists` and keeps both entries. Renaming a row with missing legacy
+metadata makes the new ref listable while keeping its unknown update time.
 
 `Import` accepts up to 256 distinct `ImportItem` references and their caller-owned
 value slices. It validates the batch and commits all changed rows in one
@@ -102,6 +114,7 @@ with `errors.Is`:
 | `ErrInvalidRef` | a ref outside the design §6.1 grammar |
 | `ErrInvalidValueSize` | a value of 0 bytes or more than 1 MiB |
 | `ErrNotFound` | no such entry, including a ref that could never have one |
+| `ErrEntryExists` | the destination of a rename is already occupied |
 | `ErrWriteLimit` | the vault's 2³²−1 write budget is spent; every written row is kept |
 | `ErrCorruptStore` | the file's contents do not read as a vault: a missing or malformed metadata row, ciphertext or meta that does not decrypt or validate, or a stored value outside the format's limits |
 | `ErrMetaTooLarge` | a sealed meta blob over the 64 KiB bound |

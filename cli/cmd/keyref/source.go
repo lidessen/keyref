@@ -402,6 +402,57 @@ func cmdSet(args []string) int {
 	return 0
 }
 
+func cmdRename(args []string) int {
+	fs := flag.NewFlagSet("rename", flag.ContinueOnError)
+	sourceName := fs.String("vault", "", "local vault to operate on")
+	const usage = "usage: keyref rename <old-ref> <new-ref> [--vault NAME]"
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), usage)
+		fmt.Fprintln(fs.Output(), "Rename an entry in one local vault. The destination must be unused.")
+		fs.PrintDefaults()
+	}
+	prepareHelp(fs, args)
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(rest) != 2 {
+		return fatalf(2, "%s", usage)
+	}
+	oldRef, newRef := rest[0], rest[1]
+	if !local.ValidRef(newRef) {
+		return fatalf(2, "invalid destination ref: use 1–64 lowercase letters, digits and hyphens, starting with a letter and ending with a letter or digit")
+	}
+	if oldRef == newRef {
+		return fatalf(2, "the source and destination refs must differ")
+	}
+	p := mustPaths()
+	spec, err := resolveSource(p, *sourceName)
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
+	if spec.Kind != source.KindLocal {
+		return fatalf(2, "rename is only supported on local vaults; select one with --vault NAME")
+	}
+	vault, err := openLocal(p, spec)
+	if err != nil {
+		return localOpenError(err)
+	}
+	defer vault.Close()
+	switch err := vault.Rename(context.Background(), oldRef, newRef); {
+	case errors.Is(err, local.ErrNotFound):
+		return fatalf(exitcode.UnknownRef, "unknown ref %q in source %q", oldRef, spec.Name)
+	case errors.Is(err, local.ErrEntryExists):
+		return fatalf(1, "destination ref %q already exists in source %q", newRef, spec.Name)
+	case errors.Is(err, local.ErrInvalidRef):
+		return fatalf(2, "invalid source ref")
+	case err != nil:
+		return fatalf(1, "%v", err)
+	}
+	fmt.Printf("renamed %q to %q\n", oldRef, newRef)
+	return 0
+}
+
 func cmdDelete(args []string) int {
 	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to operate on")
@@ -479,9 +530,6 @@ func readConfirmLine(r io.Reader) (string, error) {
 // --reveal it never decrypts the secret; --reveal writes the raw secret
 // bytes to stdout and nothing else.
 func runLocalGet(p config.Paths, spec source.Spec, ref, format string, reveal bool) int {
-	if reveal && format == "json" {
-		return fatalf(2, "--reveal writes raw bytes and cannot be combined with --format json")
-	}
 	vault, err := openLocal(p, spec)
 	if err != nil {
 		return localOpenError(err)
@@ -695,9 +743,12 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 		m, err := vault.Stat(context.Background(), base)
 		switch {
 		case err == nil:
+			if ref == opts.LoginRef && m.Type != "login" {
+				return fatalfTo(opts.Stderr, exitcode.InjectionInvalid, "--stdin-login requires a login item")
+			}
 			req.Refs[ref] = localExecRef(m)
 		case errors.Is(err, local.ErrNotFound):
-			if opts.DryRun {
+			if opts.DryRun || ref == opts.LoginRef {
 				return fatalfTo(opts.Stderr, exitcode.UnknownRef, "unknown ref %q in source %q", ref, spec.Name)
 			}
 			// An unknown ref still needs a policy for the pass; it

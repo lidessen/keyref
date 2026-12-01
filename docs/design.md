@@ -1505,8 +1505,11 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 **`list` / `get`。** 只解 meta，不碰 secret（§16）。输出字段与 sync 完全相同——`ref`、`name`、`description`、`type`、`masked`、`sensitivity`、`injectable`——本地条目的 `name` 等于 `ref`，`type` 是 `local`，`sensitivity` 是 `standard`，`injectable` 是 `true`。agent 只需要认一种形状。
 
+**`rename <old-ref> <new-ref> [--vault NAME]`。** 在一个本地库的写事务中移动条目。新 ref 必须合法且未占用。由于两份密文的 AAD 都绑定行 id，库用新 id 重新加密条目值与 meta，并保留登录元数据、原更新时间和执行策略。旧格式缺失的 meta 会在新 ref 下补齐，未知的旧更新时间继续为零。成功消耗一次写入额度并返回两个 ref。目标冲突和事务回滚会保留原条目。
+
 **`get --reveal`。** 把原始字节写到 stdout，别的什么都不写。这是 §16「没有 reveal 路径」的唯一例外，只有 local source 接受，并且：
 
+- `--format json` 只输出脱敏元数据。与 `--reveal` 同用时返回用法错误（退出码 `2`）。
 - keyref 打开控制终端（`/dev/tty`），在上面打印 ref 并要求输入 `y` 确认；确认与 stdin / stdout 无关，所以 `keyref get tok --reveal | pbcopy` 照常可用。
 - 没有控制终端就拒绝，退出码 `10`。没有跳过确认的 flag，也没有环境变量开关。
 - MCP 没有 reveal。
