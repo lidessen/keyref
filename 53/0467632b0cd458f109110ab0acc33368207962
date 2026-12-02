@@ -1,0 +1,25 @@
+cli/e2e/local_source_test.go
+  s_4262687987cf2f::t_32bd142efa0bb4 296,305,309-312,314-334
+cli/e2e/mcp_local_test.go
+  s_4262687987cf2f::t_f9f2b8544911a0 109,135,157-165
+docs/k1.md
+  s_4262687987cf2f::t_a481c12cfb336b 21
+lib/local/README.md
+  s_4262687987cf2f::t_988e742e9f29e9 70-74,125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "530467632b0cd458f109110ab0acc33368207962",
+  "prompts": {},
+  "sessions": {
+    "s_4262687987cf2f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4d503be8-4f21-4f11-9359-c309398149ef",
+        "model": "claude-code-deepseek"
+      },
+      "human_author": "Lidessen <ztytotoro@outlook.com>"
+    }
+  }
+}
