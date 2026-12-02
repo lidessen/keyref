@@ -13,6 +13,15 @@ import (
 	"strings"
 )
 
+// CommandCheckMode defines how the built-in command names are used.
+type CommandCheckMode uint8
+
+const (
+	BlockSensitiveCommands CommandCheckMode = iota
+	WarnOnCommandNames
+	SkipCommandNameChecks
+)
+
 // Policy is the engine's own per-item execution policy. It carries no
 // source or vault types: each adapter translates its metadata into this
 // shape before calling Run.
@@ -20,23 +29,14 @@ type Policy struct {
 	// Sensitivity is "approval" when the item requires an approval
 	// round; any other value leaves it to the caller's grant rules.
 	Sensitivity string
-	// AllowCommands is the exact-name whitelist. An empty list means
-	// "source default": the built-in deny list, unless RequireAllowList
-	// is set.
-	AllowCommands []string
+	// ExpectedCommands lists expected consumer names for advisory checks.
+	ExpectedCommands []string
 	// AllowedHosts restricts the hostnames that may appear in argv.
 	AllowedHosts []string
 	// AllowArgv permits argv placeholders when the caller also passes
 	// --allow-argv.
-	AllowArgv bool
-	// CommandPolicy is "allow-all" when the owner disabled shell
-	// refusal. It only matters together with RequireAllowList.
-	CommandPolicy string
-	// RequireAllowList marks a source where an empty AllowCommands list
-	// allows no command at all (the paired vault, protocol v2 §H). The
-	// built-in deny list is only a slip guard and is not offered as
-	// protection on those items. Local sources leave it false.
-	RequireAllowList bool
+	AllowArgv     bool
+	CommandChecks CommandCheckMode
 }
 
 // PolicyError is a policy rejection → exit code 10 (design.md §7.6).
@@ -49,10 +49,10 @@ type StartError struct{ Reason string }
 
 func (e *StartError) Error() string { return "exec: cannot start: " + e.Reason }
 
-// denyList is the deny-shells command set of design.md §7.3, matched
+// sensitiveCommands is the built-in command set of design.md §7.3, matched
 // case-insensitively against the basename of the RESOLVED executable
 // and of every shebang interpreter along the chain.
-var denyList = map[string]bool{
+var sensitiveCommands = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "fish": true,
 	"ksh": true, "csh": true, "tcsh": true, "busybox": true,
 	"env": true, "printenv": true,
@@ -96,57 +96,33 @@ func (rc *ResolvedCommand) Base() string {
 	return rc.Layers[len(rc.Layers)-1]
 }
 
-// CommandPolicyAllowAll is the meta value that turns the owner's shell
-// refusal off (design.md §7.3, protocol v2 §H). The default and any
-// unknown value keep shell refusal on.
-const CommandPolicyAllowAll = "allow-all"
-
-// ItemAllowsCommand evaluates ONE item's command policy against one
-// layer name (design.md §7.3, protocol v2 §H):
-//
-//   - A non-empty allowCommands list is an exact-name whitelist. It
-//     always wins, whatever commandPolicy says: listing commands can
-//     only tighten a policy.
-//   - On the paired vault an empty list allows nothing unless the owner
-//     turned shell refusal off (commandPolicy = allow-all). The built-in
-//     deny list only catches slips — timeout sh -c, awk, find -exec and
-//     aliased interpreters pass it — so it is not offered as protection
-//     for items that came from the phone.
-//   - Local and GitHub account vaults use the built-in deny list.
+// ItemAllowsCommand reports whether one command layer can run under
+// the item's command policy. Run emits warnings for advisory policies.
 func ItemAllowsCommand(base string, policy Policy) bool {
-	if len(policy.AllowCommands) > 0 {
-		for _, w := range policy.AllowCommands {
-			if strings.EqualFold(w, base) {
-				return true
-			}
-		}
-		return false
+	switch policy.CommandChecks {
+	case WarnOnCommandNames, SkipCommandNameChecks:
+		return true
+	default:
+		return !isSensitiveCommand(base)
 	}
-	if policy.RequireAllowList {
-		return policy.CommandPolicy == CommandPolicyAllowAll
-	}
-	name := strings.ToLower(base)
-	return !denyList[name] && !denyList[stripVersionSuffix(name)]
 }
 
-// commandDenial explains why one layer may not run for one item. ref is
-// empty when the caller names no item (CheckCommand).
-func commandDenial(ref, layer string, policy Policy) error {
-	item := "the item"
-	if ref != "" {
-		item = "item " + ref
+func commandInList(base string, commands []string) bool {
+	for _, name := range commands {
+		if strings.EqualFold(name, base) {
+			return true
+		}
 	}
-	switch {
-	case len(policy.AllowCommands) > 0:
-		return &PolicyError{Reason: fmt.Sprintf(
-			"command %q is not in %s's allowCommands whitelist", layer, item)}
-	case policy.RequireAllowList:
-		return &PolicyError{Reason: fmt.Sprintf(
-			"%s allows no commands: an empty allowCommands list allows nothing on the paired vault; set the commands it may run on iOS", item)}
-	default:
-		return &PolicyError{Reason: fmt.Sprintf(
-			"command %q is denied by the built-in deny list; an item allowCommands policy overrides it when supported by the source", layer)}
-	}
+	return false
+}
+
+func isSensitiveCommand(base string) bool {
+	name := strings.ToLower(base)
+	return sensitiveCommands[name] || sensitiveCommands[stripVersionSuffix(name)]
+}
+
+func commandDenial(layer string) error {
+	return &PolicyError{Reason: fmt.Sprintf("command %q is denied by the built-in deny list", layer)}
 }
 
 // stripVersionSuffix drops a trailing version from an interpreter's
@@ -158,11 +134,7 @@ func stripVersionSuffix(name string) string {
 	return strings.TrimRight(name, "0123456789.-")
 }
 
-// CheckCommand resolves argv0 and judges every layer against ONE
-// item's command policy. Run applies it per referenced item — the
-// effective policy across multiple simultaneously injected items is the
-// intersection, never the union: a permissive item never unlocks
-// another item's secret.
+// CheckCommand resolves argv0 and applies one item's command-name checks.
 func CheckCommand(argv []string, searchPath string, policy Policy) (*ResolvedCommand, error) {
 	rc, err := ResolveCommand(argv, searchPath)
 	if err != nil {
@@ -170,7 +142,7 @@ func CheckCommand(argv []string, searchPath string, policy Policy) (*ResolvedCom
 	}
 	for _, layer := range rc.Layers {
 		if !ItemAllowsCommand(layer, policy) {
-			return nil, commandDenial("", layer, policy)
+			return nil, commandDenial(layer)
 		}
 	}
 	return rc, nil

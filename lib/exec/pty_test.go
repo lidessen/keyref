@@ -38,7 +38,7 @@ func TestPtyReplyTypesSecretAndRedacts(t *testing.T) {
 		Pty:     true,
 		Replies: []Reply{{Pattern: `Password:`, Ref: "wifi"}},
 		Argv:    argv,
-		Refs:    map[string]*ResolvedRef{"wifi": mkRefApproval(t, "wifi", ptySecret, argv[0])},
+		Refs:    map[string]*ResolvedRef{"wifi": mkRefApproval(t, "wifi", ptySecret)},
 	}
 	var outcome *Outcome
 	req.OnOutcome = func(o *Outcome) { outcome = o }
@@ -97,7 +97,7 @@ func TestPtyStdinSecretTyped(t *testing.T) {
 		Pty:      true,
 		StdinRef: "wifi",
 		Argv:     argv,
-		Refs:     map[string]*ResolvedRef{"wifi": mkRefApproval(t, "wifi", ptySecret, argv[0])},
+		Refs:     map[string]*ResolvedRef{"wifi": mkRefApproval(t, "wifi", ptySecret)},
 	}
 	// A --stdin secret write is not gated by --reply (only --reply is);
 	// the item is injectable, which the generic checks cover.

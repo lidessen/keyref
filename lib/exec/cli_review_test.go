@@ -294,20 +294,22 @@ func TestRedactionFailureChildTermination(t *testing.T) {
 }
 
 func TestDenyListMatchesVersionedInterpreters(t *testing.T) {
-	local := Policy{Sensitivity: "standard", CommandPolicy: "deny-shells"}
+	advisory := Policy{CommandChecks: WarnOnCommandNames}
 	for _, name := range []string{"python3.13", "python3", "perl5.36.0", "lua5.4", "node18", "ruby3.2", "php8.2", "bash"} {
-		if ItemAllowsCommand(name, local) {
+		if ItemAllowsCommand(name, Policy{}) {
 			t.Errorf("%s passed the default deny list", name)
+		}
+		if !ItemAllowsCommand(name, advisory) {
+			t.Errorf("%s rejected by advisory policy", name)
 		}
 	}
 	for _, name := range []string{"curl", "gh", "aws", "git", "s3cmd"} {
-		if !ItemAllowsCommand(name, local) {
+		if !ItemAllowsCommand(name, Policy{}) {
 			t.Errorf("%s rejected by the default deny list", name)
 		}
 	}
-	// An explicit allowCommands entry stays an exact-name whitelist.
-	exact := Policy{AllowCommands: []string{"python3"}}
-	if ItemAllowsCommand("python3.13", exact) {
-		t.Error("whitelist matched a versioned name it does not list")
+	advisory.ExpectedCommands = []string{"python3"}
+	if !ItemAllowsCommand("python3.13", advisory) {
+		t.Error("local advisory command list rejected an unlisted executable")
 	}
 }

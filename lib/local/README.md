@@ -67,6 +67,11 @@ both the encrypted file and the independently stored master key through an
 appropriate process. Do not treat deleting an entry as secure deletion of all
 previous disk copies.
 
+A local vault records advisory consumer names in `PutOptions.ExpectedCommands`
+and `Meta.Policy.ExpectedCommands`. Opening an older vault renames the stored
+metadata field in one transaction and preserves the credential ciphertext and
+the value write counter.
+
 A vault created before encrypted meta gets a nullable `meta` column on open;
 concurrent opens serialize this schema migration. Old rows have only HMAC refs,
 so their refs cannot be recovered by decrypting the file. `Stat(ref)` stays
@@ -117,7 +122,7 @@ with `errors.Is`:
 | `ErrEntryExists` | the destination of a rename is already occupied |
 | `ErrWriteLimit` | the vault's 2³²−1 write budget is spent; every written row is kept |
 | `ErrCorruptStore` | the file's contents do not read as a vault: a missing or malformed metadata row, ciphertext or meta that does not decrypt or validate, or a stored value outside the format's limits |
-| `ErrMetaTooLarge` | a sealed meta blob over the 64 KiB bound |
+| `ErrMetaTooLarge` | a sealed meta blob over the metadata size limit |
 | `ErrClosed` | the store is closed |
 | `ErrInvalidStore` | a path that cannot hold a vault, an argument rejected outright (an entry policy with an empty or NUL member, an import batch over its limits) and database failures with nothing better to say |
 

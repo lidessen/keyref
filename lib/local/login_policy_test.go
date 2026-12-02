@@ -16,7 +16,7 @@ func TestLoginPolicyAndImport(t *testing.T) {
 	}
 	defer s.Close()
 	username := "fixture-user"
-	opts := PutOptions{Username: &username, URL: "https://example.test", AllowCommands: []string{"python3", "helper"}, AllowArgv: true}
+	opts := PutOptions{Username: &username, URL: "https://example.test", ExpectedCommands: []string{"python3", "helper"}, AllowArgv: true}
 	if _, err := s.Put(ctx, "login", []byte("fixture-password"), opts); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestLoginPolicyAndImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Type != "login" || m.Username != username || m.URL != opts.URL || !m.Policy.AllowArgv || !reflect.DeepEqual(m.Policy.AllowCommands, opts.AllowCommands) || m.Bytes != len("fixture-password") {
+	if m.Type != "login" || m.Username != username || m.URL != opts.URL || !m.Policy.AllowArgv || !reflect.DeepEqual(m.Policy.ExpectedCommands, opts.ExpectedCommands) || m.Bytes != len("fixture-password") {
 		t.Fatalf("metadata: %+v", m)
 	}
 	check := func(want string) {
@@ -57,7 +57,7 @@ func TestLoginPolicyAndImport(t *testing.T) {
 	}
 	check("replacement-password")
 	m, err = s.Stat(ctx, "login")
-	if err != nil || !m.Policy.AllowArgv || !reflect.DeepEqual(m.Policy.AllowCommands, opts.AllowCommands) || m.URL != opts.URL {
+	if err != nil || !m.Policy.AllowArgv || !reflect.DeepEqual(m.Policy.ExpectedCommands, opts.ExpectedCommands) || m.URL != opts.URL {
 		t.Fatalf("import metadata: %+v %v", m, err)
 	}
 	raw := []byte(`{"v":1,"username":"fixture-user","value":"fixture-password"}`)
@@ -75,7 +75,7 @@ func TestLoginPolicyAndImport(t *testing.T) {
 	if err := s.UseLogin(ctx, "raw", func(_, _ []byte) error { t.Error("raw value interpreted as login"); return nil }); !errors.Is(err, ErrNotLogin) {
 		t.Fatalf("non-login: %v", err)
 	}
-	if _, err := s.Put(ctx, "bad", []byte("password"), PutOptions{AllowCommands: []string{""}}); !errors.Is(err, ErrInvalidStore) {
+	if _, err := s.Put(ctx, "bad", []byte("password"), PutOptions{ExpectedCommands: []string{""}}); !errors.Is(err, ErrInvalidStore) {
 		t.Fatalf("invalid command: %v", err)
 	}
 }

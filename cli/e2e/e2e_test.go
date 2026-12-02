@@ -411,10 +411,7 @@ func (o *owner) putItem(t *testing.T, itemID, ref, masked, secretValue string) {
 		"v": 1, "ref": ref, "name": ref + " name", "description": "e2e fixture",
 		"type": "api_key", "masked": masked, "injectable": true,
 		"policy": map[string]any{
-			"sensitivity": "standard", "commandPolicy": "deny-shells",
-			// v2 H: a paired-vault item names its commands; the
-			// helper binary is the one the exec fixtures run.
-			"allowCommands": []string{"helper"}, "allowedHosts": []string{}, "allowArgv": false,
+			"sensitivity": "standard", "allowedHosts": []string{}, "allowArgv": false,
 		},
 	}
 	metaJSON, _ := json.Marshal(meta)
@@ -466,7 +463,7 @@ func (o *owner) putItem(t *testing.T, itemID, ref, masked, secretValue string) {
 
 // putItemPolicy seals and uploads one item with a custom policy block
 // (§6.10) — the approval and --reply fixtures need sensitivity,
-// allowCommands and allowedHosts beyond the defaults.
+// allowedHosts beyond the defaults.
 func (o *owner) putItemPolicy(t *testing.T, itemID, ref, masked, secretValue string, policy map[string]any) {
 	t.Helper()
 	o.putItemFields(t, itemID, ref, masked, "", secretValue, policy)

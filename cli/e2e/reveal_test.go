@@ -2,7 +2,10 @@
 
 package e2e
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // --reveal confirms on the controlling terminal and never on
 // stdin/stdout. Without a terminal it refuses before decrypting; a
@@ -24,6 +27,9 @@ func TestRevealRequiresControllingTerminal(t *testing.T) {
 	}
 	if noTTY.stdout != "" {
 		t.Fatalf("refused reveal wrote to stdout: %q", noTTY.stdout)
+	}
+	if !strings.Contains(noTTY.stderr, "for automation use keyref exec") {
+		t.Fatal("refused reveal did not point automation to credential injection")
 	}
 	assertNoLocalLeak(t, "reveal without a terminal", noTTY.stdout, noTTY.stderr)
 

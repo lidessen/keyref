@@ -86,13 +86,13 @@ func setupPairedVault(t *testing.T) *owner {
 }
 
 // putApprovalItem uploads an approval item (sensitivity=approval,
-// CLI-facing allowCommands, one allowed host) and grants VIEW only.
+// one allowed host) and grants VIEW only.
 func (o *owner) putApprovalItem(t *testing.T) {
 	t.Helper()
 	o.putItemPolicy(t, itemApproval, refApproval, "sk-****eeee", secretApprov, map[string]any{
-		"sensitivity": "approval", "commandPolicy": "deny-shells",
-		"allowCommands": []string{"helper"}, "allowedHosts": []string{"api.example.com"},
-		"allowArgv": false,
+		"sensitivity":  "approval",
+		"allowedHosts": []string{"api.example.com"},
+		"allowArgv":    false,
 	})
 	o.grantLater(t, itemApproval, wire.GrantKindView)
 	if sync := runCLI(t, "sync"); sync.code != 0 {

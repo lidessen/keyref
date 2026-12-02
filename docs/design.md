@@ -34,7 +34,7 @@ v0.2：自托管是一等部署，和官方托管共用一份服务器。费用�
 | 编辑权 | MVP 里只有 iOS owner 能创建、修改、删除、轮换。CLI 只读 |
 | 引用 | 每个条目有稳定的 `ref`（例如 `openai-prod`）。占位符是 `{{keyref:REF}}`（v0.6 起不再有 URI 等价写法） |
 | 注入 | 优先 `--env`、stdin、额外 fd / 打开后即删除的临时文件。进程参数注入必须显式 `--allow-argv`，且条目策略 `allowArgv = true` |
-| 执行 | CLI 直接 `posix_spawn` / `execve`，不经过 shell。已配对条目必须显式列出允许的命令（`allowCommands`，v2 H）；`env`、`sh` 等的内置拒绝名单用于本地和 GitHub 账号库。shebang 间接换入的解释器同样检查（§7.3） |
+| 执行 | CLI 直接启动指定的程序。配对库凭设备对条目的 `use` 授权或按次审批使用凭据。本地库按预期消费程序和内置名单提醒，GitHub 账号库拒绝内置名单中的命令（§7.3） |
 | 敏感条目 | `sensitivity = approval` 的条目不给 CLI 长期条目密钥。每次 `exec` 由手机批准后下发一次性包裹 |
 | 元数据 | 名称、描述、`ref`、策略、秘密值全部加密。服务器只看见 id、版本、密文、设备授权图。托管部署另外看见配额档位 |
 | 密码学 | AES-256-GCM 做数据加密；HPKE（RFC 9180）做密钥包裹；Secure Enclave 用 P-256；CLI 用 X25519 + Ed25519；恢复口令用 Argon2id |
@@ -129,7 +129,7 @@ Owner 设备是 `kind = ios`。Agent 设备是 `kind = cli`。只有 owner 设�
 | B5 | 恢复码已经泄露 | 恢复码等价于 VMK 的副本。补救是生成新恢复码、轮换 VMK，并轮换条目密钥（§8.4、§8.5） |
 | B6 | 已经解开过条目密钥的 CLI 副本，在撤销之后继续使用本地缓存，并且二进制被改掉、不再遵守过期时间 | 撤销要配合轮换条目密钥。只删服务器上的授权，挡不住已经拷走的密钥 |
 | B7 | 操作系统或 Secure Enclave 自身被攻破 | 超出应用层设计 |
-| B8 | 秘密很短，或被拆成几段分别打印，脱敏无法靠整串匹配发现 | 靠拒绝 shell 和解释器来缩小这个口子，不靠脱敏器万能 |
+| B8 | 秘密很短，或被拆成几段分别打印，脱敏无法靠整串匹配发现 | 使用受信消费程序。需要限制消费进程的文件和网络出口时，使用进程隔离 |
 | B9 | 被攻破的采集设备把伪造的「验证码」灌进收件箱，误导人或模型 | 锁屏通知不带内容；列表与审批界面显示来源设备 label 与 sender（sender 本身可伪装，只作参考不作凭据）；消费必经审批（人工，或命中 owner 签署策略的决策器，§14.8）。人批准了一条伪造验证码，归入 B3 的同类残余 |
 | B10 | 决策器（§14.8）被攻破，或其外部决策 API 被操纵 | 它本来就持有 TTL 内的消息明文，损失止于此：拿不到 VMK 与条目密钥，碰不了 items 与授权；委托策略 owner 签名、只能缩小。伪造内容被自动放行的前提是命中该策略并通过 decision API 复核；正文进入决策 API 时按不可信数据段隔离（§14.8） |
 
@@ -223,8 +223,6 @@ Meta（由 meta key 加密）：
   "injectable": true,
   "policy": {
     "sensitivity": "standard",
-    "commandPolicy": "deny-shells",
-    "allowCommands": ["curl"],
     "allowedHosts": ["api.openai.com"],
     "allowArgv": false
   }
@@ -262,7 +260,7 @@ Secret（由 item key 加密）：
 | `standard` | meta key 和 item key 的长期包裹 | 有有效 `use` 授予且策略通过即可运行，不必每次按手机；没有授予时落到审批（v2 I） |
 | `approval` | 只有 meta key | 每次执行向手机要一次性投递，不管本机有没有授予 |
 
-无人值守的 agent 用 `standard`。生产密钥、邮箱密码、云账号根密钥建议用 `approval`。默认值见开放问题；设计里的推荐默认是 `standard` 加上显式 `allowCommands` 白名单（v2 H），避免产品第一天就无法无人使用，同时不把内置拒绝名单当成保护。
+无人值守的 agent 使用 `standard` 条目和有效的 `use` 授权。生产密钥、邮箱密码、云账号根密钥可设为 `approval`，每次使用由 owner 批准。
 
 短信采集设备（§14）是这条立场更进一步的形态：它连审批都不参与——只上传，永不读取。
 
@@ -546,7 +544,7 @@ keyref exec --pty \
   some-login-tool
 ```
 
-keyref 掌握 pty 主端。子进程的输出先过脱敏器，再交给 agent。`--reply` 的正则若匹配到**已脱敏前**的输出，keyref 把对应秘密写进 pty 输入，就像有人在键盘上输入。正则由 agent 提供，恶意程序可以打印 `Password:` 来触发写入。因此 `--reply` 有两道硬性闸门，缺一以退出码 `10` 拒绝：该条目的 `allowCommands` 明确包含这个 argv0，且 `sensitivity = approval`——审批界面上显示的命令行包含完整的 `--reply` 模式，由人把关。Phase 1 可以先不做 `--pty` / `--reply`，把接口定在这里。
+Keyref 掌握 pty 主端。`--reply` 先匹配子进程的原始输出，匹配时把对应凭据写进 pty 输入。转发给 agent 的输出经过脱敏。由于提示符可由消费程序自行打印，`--reply` 要求 `--pty` 和 `sensitivity = approval` 条目，并在启动进程前取得现有按次审批。审批请求继续包含 `--reply` 模式。
 
 ### 7.2 启动子进程时的环境
 
@@ -560,13 +558,11 @@ keyref 掌握 pty 主端。子进程的输出先过脱敏器，再交给 agent�
 
 同时设置 `RLIMIT_CORE = 0`。在 Linux 上于子进程里尝试 `PR_SET_DUMPABLE = 0`，并在实现时验证 `execve` 之后标志是否还在。不要在文档里把它写成已经封死 `/proc/<pid>/environ`。同一用户的 `procfs` 可读性是 B2，靠集成约束和以后的沙箱处理。
 
-### 7.3 命令策略：已配对库要求显式白名单，本地源保留内置拒绝名单
+### 7.3 命令策略
 
-**已配对（sync）source 要求显式白名单**（protocol v2 §H）。argv0 的 basename（大小写不敏感）必须命中条目 `allowCommands` 里的一项，否则退出码 `10`，并提示去 iOS 里设置该条目允许的命令。`allowCommands` 为空时条目**什么都跑不了**——已配对的库不退回下面的内置拒绝名单。唯一的例外是人在 iOS 上明确关闭了「拒绝 shell 与解释器」（`commandPolicy = allow-all`）：那是 owner 的显式放行，等价于「任何命令都能拿到它」。`allowCommands` 非空时仍按白名单收紧，列表只会越写越严；空白或未知的 `commandPolicy` 按默认处理（继续严格）。
+**配对库按设备和条目授权。** 已配对的设备凭有效 `use` 授权使用 `standard` 条目。条目标为 `approval`，或设备没有有效 `use` 授权时，按次走现有审批（§6.6）。旧条目元数据里的 `allowCommands` 和 `commandPolicy` 仍可读取，执行时忽略。文件名匹配无法确认程序身份。
 
-**本地和 GitHub 账号库统一使用内置命令拒绝名单。** argv0 的 basename（大小写不敏感）落在下面的集合里就拒绝执行。账号库的 CLI 注入还需通过控制终端确认本次执行。
-
-**拒绝名单不是安全边界。** 它挡的是手滑，不是对抗性的 agent：`timeout 5 sh -c …`、`awk`、`find -exec`、`git -c alias.x='!…'` 都能把 env 里的秘密变形输出，脱敏器只认整段秘密值。任何文档都不要把它写成保护；要抗对抗性 agent，靠显式白名单加审批（以及 Phase 3 的沙箱）。
+**本地库按预期消费程序提醒。** 实际执行的程序或解释器偏离条目的 `expectedCommands`，或命中下面的内置集合时，Keyref 提醒凭据可能落盘或外传，随后将凭据交给消费程序。提醒基于命令名，Keyref 无法确认子进程实际写入了哪些文件。GitHub 账号库拒绝内置名单中的命令，并要求通过控制终端确认注入。
 
 ```text
 sh bash zsh dash fish ksh csh tcsh busybox
@@ -578,19 +574,17 @@ python python2 python3 node nodejs deno bun perl ruby php lua
 osascript socat
 ```
 
-`echo` 不在拒绝名单中：keyref 直接启动程序，不做 shell 变量展开；子进程输出仍经过脱敏。已配对库仍按条目的白名单判断 `echo`。
+直接调用 `echo` 时，参数按原样传入。Keyref 对捕获的子进程输出脱敏。
 
-两个 source 的判定都不能只看字面：`execve` 遇到以 `#!` 开头的可执行文件时，内核会把解释器换进来，字面 argv0 是脚本名，真正跑起来的是解释器。所以策略检查在 spawn 之前先做一遍解析：
+各来源都会在启动前解析可执行文件，用于校验启动条件和记录实际执行的程序。`execve` 遇到以 `#!` 开头的文件时，内核会使用该行声明的解释器：
 
 1. 按子进程将使用的 `PATH` 把 argv0 解析到一个具体文件（这就是 `execvp` 将要执行的语义）。解析不到就以退出码 `18` 拒绝——fail closed。
-2. 读文件前两个字节。是 `#!` 就解析解释器行，对解释器路径重复第 1、2 步（`/usr/bin/env python3` 会同时检查 `env` 和 `python3`），最多跟 4 层。拒绝与白名单的判定都以**实际会执行的程序**为准。
+2. 读文件前两个字节。是 `#!` 就解析解释器行，对解释器路径重复第 1、2 步（`/usr/bin/env python3` 会同时解析 `env` 和 `python3`），最多跟 4 层。本地命令提醒和 GitHub 账号库的内置检查使用解析结果。
 3. 文件不可读、不是普通文件、是 setuid/setgid 的，一律拒绝。符号链接先解到真实路径再判 basename，busybox 这类多-call 二进制按真实路径命中。
 
 残余面：`binfmt_misc` 这类内核注册的解释器不在静态检查可见范围内，与 B2 归为同一类残余，不假装已封死。
 
-拒绝时退出码 `10`，说明是策略拒绝；错误文本里不回显秘密。已配对库提示在 iOS 上设置条目的 `allowCommands`；内置名单提示支持该策略的来源可通过条目的 `allowCommands` 覆盖，本地源没有设置该策略的入口。
-
-`allowCommands` 是精确的名字匹配，不展开通配或前缀；检查覆盖解析链上的每一层，shebang 解释器也算。白名单是 owner 的判断：解释器一旦被允许，模型就可以用它把秘密切片打印，脱敏器会失明。所以对 `python`、`node`、`sh` 的显式放行应该和 `sensitivity = approval` 一起用；iOS 保存这类名字时会先给出红色警示。
+本地库用 `set --expect-command` 记录条目的预期消费程序，按解析链上的名字精确匹配。
 
 `allowedHosts` 为空表示 MVP **不做**主机检查。不要把空列表解释成「禁止所有网络」。非空时，CLI 扫描 argv 里的 `http://` 和 `https://`，主机名必须与列表完全一致（不接受后缀匹配，`api.openai.com.evil.example` 不能通过 `api.openai.com`）。这是尽力而为：
 
@@ -631,7 +625,7 @@ osascript socat
 - 不检测秘密被写进子进程打开的文件
 - 不检测子进程发出的网络流量
 
-这些缺口用拒绝解释器、审批和 Phase 3 沙箱来收，不靠输出过滤器。
+消费程序产生的文件和变形输出需要靠受信消费程序及进程隔离控制。
 
 ### 7.5 泄漏路径
 
@@ -642,8 +636,8 @@ osascript socat
 | `ps` 的 argv | 默认不把秘密放进 argv。`--allow-argv` 明确接受这个泄露 |
 | `/proc/<pid>/environ`、macOS `ps e` | 与 argv 相比，环境变量不会被系统里所有用户在进程列表里看到，但同一用户可以读。这是 B2。文档把 env 排在 argv 前面，是因为暴露面更窄，不是因为 agent 读不到 |
 | 临时文件 | 0600、目录 0700、写入后 unlink |
-| 子进程把秘密写到磁盘，后续命令再读 | 已配对库只放行白名单里的命令，默认没有 `cat` / shell；本地源靠内置拒绝名单。若 harness 另有 shell，则属于 B2 |
-| `exec -- echo ...` 或 `exec -- env` | 已配对库：不在条目白名单里就拒绝；本地源：允许 `echo`，拒绝 `env` |
+| 子进程把秘密写到磁盘，后续命令再读 | Keyref 对自己转发的输出脱敏。调用方负责保护子进程生成的文件。此情形属于 B2 |
+| `exec -- echo ...` 或 `exec -- env` | 配对库按设备对条目的授权和审批判断。本地库会对内置名单和预期消费程序发出提醒 |
 | CLI 日志、崩溃转储 | 不记录解开的值。关闭 core dump。密钥缓冲区尽力清零（§12.2） |
 | 交换分区 | 对密钥页 `mlock`，失败只记调试计数，不把秘密写进日志 |
 | 审批界面被模型骗 | 手机上展示的是 argv 原文、`ref`、条目名称、注入方式。人看到的是 `curl https://evil.example`，不是一个已经被替换成密钥的字符串 |
@@ -1172,7 +1166,7 @@ Swift 与 SwiftUI，最低 iOS 26。系统栏、Tab 栏与工具栏由系统给�
 
 1. 创建保险库，展示恢复码（只显示一次），确认已抄写。默认把密文同步到官方托管。
 2. 列表显示名称、`ref`、类型、掩码。
-3. 详情里可以编辑名称、描述、`ref`（仅创建时）、值、策略（`allowArgv`、`commandPolicy`、`allowCommands`、`allowedHosts` 的基础编辑都在 MVP；Phase 2 再做命令搜索、覆盖默认拒绝时的风险提示这类精细界面）。查看明文需要再验证一次 Face ID。保存时校验名称和描述里没有粘贴秘密值或它的常见编码（与 §7.4 同一套匹配器）——meta 会直达 agent 的上下文，这道检查挡的是人自己的手滑。
+3. 详情里可以编辑名称、描述、`ref`（仅创建时）、值、策略（`allowArgv`、`allowedHosts`）。查看明文需要再验证一次 Face ID。保存时校验名称和描述里没有粘贴秘密值或它的常见编码（与 §7.4 同一套匹配器）——meta 会直达 agent 的上下文，这道检查挡的是人自己的手滑。
 4. 扫 CLI 的二维码，核对指纹，勾选条目，确认。
 5. 设备列表里撤销（默认动作含轮换，见 §8.4），并管理每台设备的条目授权——追加或收回，对应 `PUT` / `DELETE /v1/grants`。
 6. 审批单上能看清命令（含 `--allow-argv` / `--reply` 模式）、条目名称和发起设备。验证码消费请求（§14）额外显示短信全文、来源设备、sender 和剩余有效期。
@@ -1240,17 +1234,17 @@ Go。一个模块，入口是 `keyref-server`。HTTP 用标准库，SQLite 用�
 - 同步 API：vault、device、item、grant、sync、session，含恢复端点（`GET /v1/vaults/:id/recovery`、`POST /v1/recovery/directory`、`PUT /v1/vault/recovery`）、`DELETE /v1/vaults`、`GET /v1/healthz`
 - 官方托管从第一天就打开免费档硬配额、按 IP 的注册限制和全局熔断。内购还没做时，不存在无限档
 - iOS 扫码配对，默认不选任何条目；设备列表支持撤销（默认动作含轮换）与按设备追加/收回授权
-- CLI：`pair`、`list`、`get`、`exec` 的 `--env`、`--stdin`、`--fd`，脱敏，已配对库执行显式命令白名单（v2 H）
+- CLI：`pair`、`list`、`get`、`exec` 的 `--env`、`--stdin`、`--fd`，脱敏，已配对库按设备和条目授权
 - 审计加密上传，iOS 能查看。过期审计按档位删除
 - 跨语言 HPKE 测试向量
 - `keyref-server backup` 子命令、`GET /v1/healthz`、ACME 自动续期；官方托管配置免费拨测对 healthz 报警
-- 验收：夹具明文不出现在 CLI 输出里；已配对库中未列入白名单的 `echo` / `env` / `sh` 被拒绝，`#!/bin/sh` 脚本同样被拒绝；服务器数据库转储里没有名称和秘密；把 CLI 指到本机 Docker 和指到官方托管，配对和 `exec` 走同一条协议；丢一台测试手机，凭恢复码在新设备完成接管并重新配对 CLI
+- 验收：夹具明文不出现在 CLI 输出里；有有效 `use` 授权的设备可以使用 `standard` 条目，其余凭据使用按次审批；服务器数据库转储里没有名称和秘密；把 CLI 指到本机 Docker 和指到官方托管，配对和 `exec` 走同一条协议；丢一台测试手机，凭恢复码在新设备完成接管并重新配对 CLI
 
 ### Phase 2 — 审批、内购与交互
 
 - `approval` 条目和一次性包裹，与 APNs 同批上线——审批的可用性依赖推送，两者之间不留「审批只能靠人开着 App 轮询」的空窗（§8.3 的配额豁免为轮询兜底）- App Store 内购和 Plus 配额。服务器自己校验交易。上线之前托管保持免费档
 - `--pty` 与 `--reply`
-- `allowCommands` / `allowedHosts` 的精细编辑界面（命令搜索、覆盖默认拒绝时的风险提示）；基础编辑在 Phase 1 就有（§12.1）
+- `allowedHosts` 的精细编辑界面；基础编辑在 Phase 1 就有（§12.1）
 - 第二台 iPhone（旧手机在线配对；丢机恢复走 §8.5，属 Phase 1）
 - `keyref mcp`：工具只有 `list`、`get`、`exec`，exec 与 CLI 语义同构（§7.8），返回值与 CLI 相同，仍然没有明文
 - 弱端点（移动端等）以 approval-only 模式配对的支持落地：配对界面可以按设备类型预置「长期授予空集 + 全部 approval」（§6.1）
@@ -1363,8 +1357,8 @@ A8、B9 两行已并入 §4。残余面在这里写明：被攻破的采集设�
 
 下面每一项都给了推荐，方便直接开工。推翻推荐会改变 Phase 1 的范围。
 
-1. **无人值守的默认值。** 推荐：新的 `api_key` 是 `standard`，条目显式列出允许的命令（v2 H）；人可以改成 `approval`。另一端是全部默认 `approval`，更安全，agent 在人离开后就不能跑。你更想要哪一个？
-2. **沙箱要不要进 MVP。** 推荐：不进。Phase 1 用集成要求（工具面只有 keyref）加上拒绝 shell。若你的 agent 必须同时拥有通用 shell，沙箱就应该提前，否则「看不见明文」只对 keyref 自己的输出成立。
+1. **无人值守的默认值。** 推荐：新的 `api_key` 为 `standard`，由 owner 另行决定向哪些设备授予 `use`。也可以设为 `approval`。另一端是全部默认 `approval`，更安全，agent 在人离开后就不能跑。你更想要哪一个？
+2. **沙箱要不要进 MVP。** 推荐：不进。Phase 1 用集成要求（工具面只有 keyref）。若你的 agent 必须同时拥有通用 shell，沙箱就应该提前，否则「看不见明文」只对 keyref 自己的输出成立。
 3. **账号。** 推荐：没有邮箱，恢复码就是恢复手段（§8.5）。若你希望换手机时用 Apple 登录而不是抄写恢复码，需要单独立项，而且仍然不能让 Apple 或服务器解开 VMK。
 4. **团队共享。** 推荐：MVP 只有一个 owner 保险库。若一年内要给同事授权某几条密钥，grant 模型可以延伸，但目录签名和「谁有权轮换」要重新设计。
 5. **操作系统。** 推荐：CLI 先做 macOS 和 Linux。Windows 的 pty、密钥环和 `/dev/fd` 都不同，放在 Phase 4。
@@ -1412,7 +1406,7 @@ A8、B9 两行已并入 §4。残余面在这里写明：被攻破的采集设�
 - 配对完成时授予集合为空，直到人勾选。
 - 撤销一台可能已经泄密的 CLI 时，轮换它能用的 item key。
 - 审批请求必须带 CLI 设备签名；一次性包裹绑定 approval_id、item_id 与请求誊本摘要。
-- 已配对库的 `exec` 要求条目显式列出允许的命令（v2 H）：`allowCommands` 为空则拒绝，除非 owner 明确关闭了 shell 拒绝（`commandPolicy = allow-all`）。本地和 GitHub 账号库的内置拒绝名单仅用于防止误操作。
+- 已配对库按设备对条目的 `use` 授权或单次审批使用凭据。本地库命中内置名单或超出条目配置的命令时提醒可能落盘或外传。GitHub 账号库执行内置拒绝名单和控制终端确认。
 - 审批是两个正交的轴（v2 I）：条目 meta 写了 `sensitivity = approval`，或本设备没有有效的 `use` 授予，`exec` 就必须走审批。meta 只会收紧规则，永远不会放松；审批投递明文值还是一次性 item key 由条目行决定，不由 meta 决定。
 - 客户端消费的每一条 item 与 grant 行都先验签再入库：item 按四个字段摘要加 `writer_device_id` 的签名（v2 E），grant 按 owner 密钥链逐个试 key（v2 F）；多 owner 时新目录必须由已保存目录里的 active owner 设备签名。验不过的行跳过，验不过的目录中止同步。
 - 恢复码只显示一次，内含 `vault_id`；恢复签名权威只用于重新锚定目录。
@@ -1518,9 +1512,9 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 **`exec`。** 与 `sync` 同一套代码路径——同样的注入形态、同样的脱敏器、同样的 spawn 前检查；没有授予、没有审批、没有远程审计。命令策略（§7.3）：
 
-- 所有条目使用内置命令拒绝名单。升级时从加密 meta 中移除旧命令白名单，保留原值的密文。
+- 命中内置名单或偏离条目的 `expectedCommands` 时，提醒凭据可能落盘或外传。`--stdin-login` 可使用没有预期消费程序的本地登录条目。元数据迁移一次性将旧字段 `allowCommands` 改为 `expectedCommands`，保留凭据密文和写入计数。
 - `allowedHosts` 非空时做与 sync 相同的参数检查。
-- argv 注入在本地库上仍然不可用。
+- argv 注入需要 `set --allow-argv` 和 `exec --allow-argv`，并提示进程参数可见。
 
 ### 17.5 MCP
 
@@ -1532,11 +1526,10 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 本地 source 的保证比已配对的库弱，文档、帮助文本和集成说明都要直说：
 
-- **挡的是意外。** 秘密不出现在命令行、shell 历史、`list` / `get` 的输出和 keyref 转发的子进程输出里。一个配合的 agent 不会「不小心」把明文带进上下文。
-- **不挡对抗性的 agent。** 主密钥在同一用户的密钥环里；无头环境下 `KEYREF_LOCAL_MASTER` 就在调用 keyref 的那个进程的环境里，也就是在 agent harness 的环境里。内置拒绝名单拦不住 `awk`、`sed`、`curl` 这类把秘密变形输出或直接发走的命令，脱敏器只认整串和几种固定编码。这些都是 B1 / B2，不是待修的 bug。
+- **默认凭据流。** Agent 在命令中使用引用，`exec` 把凭据交给消费进程，普通 `list` / `get` 只返回元数据，Keyref 转发的子进程输出经过脱敏。脱敏器匹配完整凭据与几种常见编码。
+- **提醒的范围。** Keyref 按解析到的命令和解释器提醒落盘或外传的可能性。子进程产生的文件、网络请求和同一用户可观察的进程状态在该输出路径之外。让消费进程直接使用凭据文件，并把这些文件排除在 Agent 上下文之外。
 - 需要每次使用时确认的凭据可以存入 GitHub 账号库。配对库可通过 `sensitivity = approval` 请求 owner 审批。
 
-其余不变：明文只进子进程（除非人在终端上确认 `--reveal`），`exec` 先做策略检查再 spawn，不经过 shell，输出脱敏。
 
 ### 17.7 Go 库的边界
 
@@ -1546,7 +1539,7 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 - **导出两样东西。**
   1. 本地库：`Create` / `Open` / `Put` / `Use` / `Delete` / `List` / `Stat` / `Close`。`Stat` 与 `List` 只解 meta。
   2. 执行引擎：`Run(Request)` 与 `Redactor`。嵌入方用自己的方式拿到秘密（本地库、或自己的后端），把注入、spawn 前检查和脱敏交给同一份代码。
-- **引擎不认识 source。** 引擎的输入是它自己定义的策略类型（`AllowCommands`、`AllowedHosts`、`AllowArgv`、`RequireAllowList`），不是 sync 的 `itemcrypt.MetaPolicy`，也没有 `Paired` 这样的开关。「已配对的库空白名单即拒绝」由 sync 的适配层把 `RequireAllowList` 置真来表达；本地适配层不置。
+- **引擎不认识 source。** 各来源的适配层转换成引擎的 `Policy`。配对库跳过命令名检查。本地库按命令名提醒，GitHub 账号库执行内置拒绝名单。
 - **错误可区分。** 调用方不解析错误文本就能分辨失败：库至少区分库不存在、库已存在、权限不安全（目录 0700、库文件 0600）、钥匙不对、ref 不合法、值的大小不合法、条目不存在、写次数用尽、库损坏。钥匙不对在打开时对着库的校验块验证，成功打开之后的损坏错误说的是行，不是调用方的钥匙。底层原因通过 `Unwrap` 保留（`errors.Is` / `errors.As` 可取），但 `Error()` 只返回固定的安全文本——驱动层错误可能带 SQL 与参数值，绝不进消息；`context` 的取消与超时原样返回，不折叠成别的错误。CLI 与 MCP 按同一套分类给人话。
 - **不做注册表。** 没有 provider 注册机制；需要抽象的调用方自己声明它要的小接口。
 

@@ -1,7 +1,6 @@
 package exec
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -104,22 +103,18 @@ func TestNewReplyMatcherRejectsDangerous(t *testing.T) {
 	}
 }
 
-// mkRefApproval builds a ResolvedRef whose policy satisfies the --reply
-// double gate (sensitivity=approval, allowCommands containing argv0).
-func mkRefApproval(t *testing.T, ref, value, argv0 string) *ResolvedRef {
+func mkRefApproval(t *testing.T, ref, value string) *ResolvedRef {
 	t.Helper()
 	rr := mkRef(t, ref, value, true, false)
 	rr.Policy.Sensitivity = "approval"
-	rr.Policy.AllowCommands = []string{filepath.Base(argv0)}
+	rr.Policy.CommandChecks = SkipCommandNameChecks
 	return rr
 }
 
-// TestReplyGateRejectsStandardItem pins the sensitivity half of the
-// double gate: --reply on a standard item is exit 10 before anything
-// runs (design.md §7.1).
+// A standard item cannot supply credentials through --reply.
 func TestReplyGateRejectsStandardItem(t *testing.T) {
-	rr := mkRefApproval(t, "wifi", fxSecret, testBinary(t))
-	rr.Policy.Sensitivity = "standard" // one gate half missing
+	rr := mkRefApproval(t, "wifi", fxSecret)
+	rr.Policy.Sensitivity = "standard"
 	req := &Request{
 		Pty:     true,
 		Replies: []Reply{{Pattern: "Password:", Ref: "wifi"}},
@@ -136,28 +131,11 @@ func TestReplyGateRejectsStandardItem(t *testing.T) {
 	assertNoLeak(t, stdout)
 }
 
-// TestReplyGateRejectsAllowCommandsMissing pins the allowCommands half.
-func TestReplyGateRejectsAllowCommandsMissing(t *testing.T) {
-	rr := mkRefApproval(t, "wifi", fxSecret, testBinary(t))
-	rr.Policy.AllowCommands = []string{"other-tool"}
-	req := &Request{
-		Pty:     true,
-		Replies: []Reply{{Pattern: "Password:", Ref: "wifi"}},
-		Argv:    []string{testBinary(t), "helper", "prompt"},
-		Refs:    map[string]*ResolvedRef{"wifi": rr},
-	}
-	code, stdout, _ := runReq(req)
-	if code != 10 {
-		t.Fatalf("exit %d, want 10 when allowCommands does not contain argv0", code)
-	}
-	assertNoLeak(t, stdout)
-}
-
 func TestReplyWithoutPtyRejected(t *testing.T) {
 	req := &Request{
 		Replies: []Reply{{Pattern: "Password:", Ref: "wifi"}},
 		Argv:    []string{testBinary(t), "helper", "prompt"},
-		Refs:    map[string]*ResolvedRef{"wifi": mkRefApproval(t, "wifi", fxSecret, testBinary(t))},
+		Refs:    map[string]*ResolvedRef{"wifi": mkRefApproval(t, "wifi", fxSecret)},
 	}
 	if code, _, _ := runReq(req); code != 10 {
 		t.Fatalf("exit %d, want 10 for --reply without --pty", code)

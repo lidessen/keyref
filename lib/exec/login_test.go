@@ -60,7 +60,6 @@ func loginRequest(t *testing.T, username string, password string) (*Request, *in
 	login := &ResolvedRef{
 		Ref:        loginFixtureRef,
 		Injectable: true,
-		Policy:     Policy{AllowCommands: []string{filepath.Base(bin)}},
 	}
 	var calls int
 	return &Request{
@@ -142,13 +141,12 @@ func TestStdinLoginRejectsInvalidFields(t *testing.T) {
 
 func TestStdinLoginChecksPolicyBeforeResolving(t *testing.T) {
 	cases := map[string]func(*Request){
-		"no-explicit-allow": func(req *Request) { req.Refs[loginFixtureRef].Policy.AllowCommands = nil },
-		"relative-child":    func(req *Request) { req.Argv[0] = filepath.Base(req.Argv[0]) },
-		"same-stdin":        func(req *Request) { req.StdinRef = "other" },
-		"same-env-value":    func(req *Request) { req.EnvRefs = []string{"K=" + loginFixtureRef} },
-		"same-fd-value":     func(req *Request) { req.FdRefs = []string{"3=" + loginFixtureRef} },
-		"same-argv-value":   func(req *Request) { req.Argv = append(req.Argv, "{{keyref:"+loginFixtureRef+"}}") },
-		"pty":               func(req *Request) { req.Pty = true },
+		"relative-child":  func(req *Request) { req.Argv[0] = filepath.Base(req.Argv[0]) },
+		"same-stdin":      func(req *Request) { req.StdinRef = "other" },
+		"same-env-value":  func(req *Request) { req.EnvRefs = []string{"K=" + loginFixtureRef} },
+		"same-fd-value":   func(req *Request) { req.FdRefs = []string{"3=" + loginFixtureRef} },
+		"same-argv-value": func(req *Request) { req.Argv = append(req.Argv, "{{keyref:"+loginFixtureRef+"}}") },
+		"pty":             func(req *Request) { req.Pty = true },
 	}
 	for name, alter := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -183,7 +181,6 @@ func runLoginForCancellation(marker string) {
 			Username:   username,
 			Value:      value,
 			Injectable: true,
-			Policy:     Policy{AllowCommands: []string{filepath.Base(bin)}},
 		}},
 		Stdout: io.Discard,
 		Stderr: io.Discard,

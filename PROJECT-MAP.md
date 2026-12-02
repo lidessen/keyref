@@ -59,7 +59,7 @@
 - **数据流**：agent 提交 ref → CLI 查 meta、检查策略 → local 解密、remote 账号库取值，或 sync 授予/审批（冻结）→ 受信子进程得到值 → 被捕获的 stdout/stderr 脱敏后返回 agent。
 - **状态归属**：local 主密钥在 OS keyring 或显式环境覆盖；sync 的 VMK 在已暂缓的 owner 侧。paired sync 的服务器只是密文中继；remote 账号库的密钥由服务器持有。source 按 `--vault` → `KEYREF_SOURCE` → 配置默认 → `local` 选择。
 - **meta/secret 分离**：本地两种密文使用不同钥匙和 AAD；默认 get/list 不解 secret。旧库的真实 meta 在已授权 Use 时回填，不能伪造原写入时间或覆盖并发写入。
-- **策略边界**：非空 allowCommands 是名字白名单；本地空列表才用内置拒绝名单。allowedHosts 解析 argv 中 URL 的真实 hostname，不约束配置内 endpoint 或网络重定向。
+- **策略边界**：配对库按设备对条目的 `use` 授权或按次审批提供凭据。本地执行命中内置名单或偏离条目的 `expectedCommands` 时，会提醒凭据可能落盘或外传。`allowedHosts` 检查 argv 中 URL 的真实 hostname，检查范围限于命令参数。
 - **关键不变量**：paired sync 服务端无明文/ref；sync 无 reveal；配对初始授予为空；approval key 不落 CLI 缓存；验签后再落盘；策略拒绝不启动子进程；脱敏失败关闭。local 显式 reveal 是单独例外。
 
 | 命令 / 接口 | 用途 | 状态 | 证据 |
@@ -77,7 +77,7 @@
 ## 6. 变化、风险与健康
 
 - 最近变化：2026-11-19 移除原生 iOS app 与 Android 采集端，server 冻结；跨语言金向量移至 `tools/vectordump/testdata/`；同日拆出独立 `lib` module（cli 改为依赖它）、补上 `get --reveal` 的控制终端确认、落地 `keyref mcp --vault`（启动选定并固定 source，本地库可走 MCP）与 §17.7 的库错误分类（`lib/local/README.md` 有对照表），五模块 vet/test 与 CLI e2e 全绿。此前 `0047831` 落地 set 值语义和 trim 脱敏；`9eca165` 落地本地 meta 与策略；`acb0aba` 修复 URL userinfo 绕过、旧库迁移/并发和失败输入清零问题。
-- 走偏风险：把 ref 前缀、source 名、命令名字白名单误当项目隔离，或把终端脱敏误当所有文件/网络出口的保护；接入越多，这两种错误承诺的影响越大。另一个风险是在 owner app 缺位时把 `sync` 或审批说成能用的路径。
+- 走偏风险：把 ref 前缀、source 名、命令名提醒误当项目隔离，或把终端脱敏误当所有文件和网络出口的保护。另一个风险是在 owner app 缺位时把 `sync` 或审批说成可供终端用户使用的路径。
 - 组织 / 技术健康：local 与冻结的 sync 边界明确，字节合同集中在 `proto`；独立 lib module 已落地（`lib/local`、`lib/exec`、`lib/secret`、`lib/exitcode`），引擎用自有 `exec.Policy`，`lib` 不依赖 `cli`。
 - 债务信号：K1 的本地审计和项目授权不能由现有注入功能替代（两者都需要 §16 之外的设计决定）。
 - 结论：**需关注**。当前最需要守住的是消费端与项目授权边界；凭证注入可用不能被表述成 owner/审批/同步已完成。

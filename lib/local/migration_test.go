@@ -174,7 +174,7 @@ func TestLegacyBackfillHonorsWriteLimit(t *testing.T) {
 	}
 }
 
-func TestRemoveStoredCommandPolicy(t *testing.T) {
+func TestRenameStoredExpectedCommands(t *testing.T) {
 	path := pathForTest(t)
 	key := keyForTest()
 	s, err := Create(path, key)
@@ -197,18 +197,22 @@ func TestRemoveStoredCommandPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := keycrypto.SealBlob(s.metaKey, aad, []byte(`{"v":1,"ref":"fixture","bytes":15,"masked":"***","policy":{"allowCommands":["curl"],"allowedHosts":["example.com"]}}`))
+	old, err := keycrypto.SealBlob(s.metaKey, aad, []byte(`{"v":1,"ref":"fixture","bytes":15,"masked":"***","policy":{"allowCommands":["neowind"],"allowedHosts":["example.com"],"allowArgv":true}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var value []byte
+	var writes int
 	if err := s.db.QueryRow("SELECT blob FROM entries WHERE id=?", id).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT writes FROM metadata").Scan(&writes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec("UPDATE entries SET meta=? WHERE id=?", old, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("PRAGMA user_version=0"); err != nil {
+	if _, err := s.db.Exec("PRAGMA user_version=1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -223,11 +227,19 @@ func TestRemoveStoredCommandPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, err := keycrypto.OpenBlob(s.metaKey, aad, meta)
-	if err != nil || bytes.Contains(raw, []byte("allowCommands")) || !bytes.Equal(value, after) {
-		t.Fatal("migration did not clean metadata while preserving value ciphertext")
+	if err != nil || bytes.Contains(raw, []byte("allowCommands")) || !bytes.Contains(raw, []byte(`"expectedCommands":["neowind"]`)) || !bytes.Equal(value, after) {
+		t.Fatal("migration did not rename metadata while preserving value ciphertext")
 	}
 	entry, err := s.Stat(t.Context(), "fixture")
-	if err != nil || len(entry.Policy.AllowedHosts) != 1 || entry.Policy.AllowedHosts[0] != "example.com" {
-		t.Fatal("migration did not preserve host policy")
+	if err != nil || len(entry.Policy.AllowedHosts) != 1 || entry.Policy.AllowedHosts[0] != "example.com" || !entry.Policy.AllowArgv ||
+		len(entry.Policy.ExpectedCommands) != 1 || entry.Policy.ExpectedCommands[0] != "neowind" {
+		t.Fatal("migration did not preserve the expected commands and execution settings")
+	}
+	var version, afterWrites int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != MetadataSchemaVersion {
+		t.Fatalf("metadata version = %d, error %v", version, err)
+	}
+	if err := s.db.QueryRow("SELECT writes FROM metadata").Scan(&afterWrites); err != nil || afterWrites != writes {
+		t.Fatalf("migration changed the value write counter to %d, error %v", afterWrites, err)
 	}
 }

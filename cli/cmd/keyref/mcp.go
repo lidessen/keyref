@@ -91,13 +91,13 @@ func mcpTools() []mcpTool {
 	return []mcpTool{
 		{
 			Name: "list",
-			Description: "List the items of the selected source: ref, name, description, type, masked value, sensitivity. " +
+			Description: "List the items of the selected source with masked metadata and any expected consumer commands for local items. " +
 				refNotSecret + " Use a returned ref with get or exec.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","description":"filter by entry type"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
 		},
 		{
 			Name: "get",
-			Description: "Show one item's metadata by ref: name, description, type, masked value, sensitivity. Never returns the secret value. " +
+			Description: "Show one item's masked metadata by ref, including any expected consumer commands for a local item. " +
 				refNotSecret,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string","description":"the item ref, e.g. openai-prod"}},"required":["ref"],"additionalProperties":false}`),
 		},

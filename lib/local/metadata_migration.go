@@ -1,29 +1,38 @@
 package local
 
 import (
+	"context"
 	"encoding/json"
 
 	keycrypto "github.com/lidessen/keyref/proto/crypto"
 )
 
+// MetadataSchemaVersion is the local vault's SQLite user_version.
+const MetadataSchemaVersion = 2
+const setLocalMetadataVersion = "PRAGMA user_version = 2"
+
 // Migrate only encrypted metadata. Preserve missing metadata on pre-meta
 // rows and leave value ciphertext and the value write budget untouched.
-func (s *Store) migrateCommandPolicy() error {
+func (s *Store) migrateExpectedCommands() error {
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version >= 1 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version >= MetadataSchemaVersion {
 		return err
 	}
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	// Take the write reservation before scanning so concurrent openers
-	// don't have to upgrade a read transaction while another holds a lock.
-	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
+	defer conn.Close()
+	// Recheck under the write reservation in case another opener migrated first.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
-	rows, err := tx.Query("SELECT id, meta FROM entries WHERE length(meta) > 0")
+	defer conn.ExecContext(ctx, "ROLLBACK")
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version >= MetadataSchemaVersion {
+		return err
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT id, substr(meta,1,?) FROM entries WHERE length(meta) > 0", maxMeta+1)
 	if err != nil {
 		return err
 	}
@@ -38,7 +47,7 @@ func (s *Store) migrateCommandPolicy() error {
 		if err := rows.Scan(&row.id, &row.blob); err != nil {
 			return err
 		}
-		blob, err := s.stripCommandPolicy(row.id, row.blob)
+		blob, err := s.renameExpectedCommands(row.id, row.blob)
 		if err != nil {
 			return err
 		}
@@ -53,14 +62,21 @@ func (s *Store) migrateCommandPolicy() error {
 		return err
 	}
 	for _, row := range updates {
-		if _, err := tx.Exec("UPDATE entries SET meta=? WHERE id=?", row.blob, row.id); err != nil {
+		if _, err := conn.ExecContext(ctx, "UPDATE entries SET meta=? WHERE id=?", row.blob, row.id); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if _, err := conn.ExecContext(ctx, setLocalMetadataVersion); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
 }
 
-func (s *Store) stripCommandPolicy(id string, blob []byte) ([]byte, error) {
+func (s *Store) renameExpectedCommands(id string, blob []byte) ([]byte, error) {
+	if len(blob) < 28 || len(blob) > maxMeta {
+		return nil, ErrCorruptStore
+	}
 	aad, err := keycrypto.MetaAAD(s.id, id)
 	if err != nil {
 		return nil, err
@@ -80,8 +96,12 @@ func (s *Store) stripCommandPolicy(id string, blob []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if _, exists := policy["allowCommands"]; !exists {
+	legacy, exists := policy["allowCommands"]
+	if !exists {
 		return nil, nil
+	}
+	if _, exists := policy["expectedCommands"]; !exists {
+		policy["expectedCommands"] = legacy
 	}
 	delete(policy, "allowCommands")
 	fields["policy"], err = json.Marshal(policy)
@@ -93,5 +113,9 @@ func (s *Store) stripCommandPolicy(id string, blob []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer keycrypto.WipeKey(data)
-	return keycrypto.SealBlob(s.metaKey, aad, data)
+	updated, err := keycrypto.SealBlob(s.metaKey, aad, data)
+	if err == nil && len(updated) > maxMeta {
+		return nil, ErrMetaTooLarge
+	}
+	return updated, err
 }

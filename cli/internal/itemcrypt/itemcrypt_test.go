@@ -170,8 +170,7 @@ func TestGrantUnwrapAndDecryptRoundtrip(t *testing.T) {
 		meta.Type != "api_key" || meta.Masked != "sk-****abcd" || !meta.Injectable {
 		t.Fatalf("meta mismatch: %+v", meta)
 	}
-	if meta.Policy.Sensitivity != "standard" || meta.Policy.CommandPolicy != "deny-shells" ||
-		meta.Policy.AllowArgv || len(meta.Policy.AllowedHosts) != 1 {
+	if meta.Policy.Sensitivity != "standard" || meta.Policy.AllowArgv || len(meta.Policy.AllowedHosts) != 1 {
 		t.Fatalf("meta policy mismatch: %+v", meta.Policy)
 	}
 }

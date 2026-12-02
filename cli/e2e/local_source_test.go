@@ -293,8 +293,7 @@ func TestPairedSourceRejectsWritesAndReveal(t *testing.T) {
 	}
 }
 
-// The deny-shells policy and the argv rules apply to local sources too.
-func TestLocalSourceKeepsTheExecPolicy(t *testing.T) {
+func TestLocalExecWarnsWithoutBlockingOnCommandLists(t *testing.T) {
 	_, _, env := localHome(t)
 	if run := localRun(t, env, "", "init"); run.code != 0 {
 		t.Fatalf("init exit %d: %s", run.code, run.stderr)
@@ -303,14 +302,36 @@ func TestLocalSourceKeepsTheExecPolicy(t *testing.T) {
 		t.Fatalf("set exit %d: %s", run.code, run.stderr)
 	}
 	echo := localRun(t, env, "", "exec", "--env", "K=my-ref", "--", "echo", "$K")
-	if echo.code != 0 || echo.stdout != "$K\n" {
+	if echo.code != 0 || echo.stdout != "$K\n" || echo.stderr != "" {
 		t.Fatalf("echo exit %d, stdout %q, stderr %q", echo.code, echo.stdout, echo.stderr)
 	}
 	assertNoLocalLeak(t, "echo", echo.stdout, echo.stderr)
-	shell := localRun(t, env, "", "exec", "--env", "K=my-ref", "--", "/bin/sh", "-c", "echo hi")
-	if shell.code != 10 || !strings.Contains(shell.stderr, "allowCommands") || !strings.Contains(shell.stderr, "overrides") {
-		t.Fatalf("exec through a shell exit %d, stderr %q", shell.code, shell.stderr)
+	outputPath := filepath.Join(t.TempDir(), "consumer-input")
+	write := localRunNoTTY(t, env, "exec", "--stdin", "my-ref", "--", "/usr/bin/tee", outputPath)
+	if write.code != 0 || !strings.Contains(write.stderr, "Keep credential files out of agent context") || write.stdout != "<redacted:my-ref>\n" {
+		t.Fatalf("local file writer did not succeed with a warning and redacted output (exit %d)", write.code)
 	}
+	assertNoLocalLeak(t, "local file writer", write.stdout, write.stderr)
+	value, err := os.ReadFile(outputPath)
+	if err != nil || !bytes.Equal(value, []byte(localSecret+"\n")) {
+		t.Fatal("local file writer did not receive the expected fixture")
+	}
+	if run := localRun(t, env, localSecret, "set", "legacy-ref", "--expect-command", "neowind"); run.code != 0 {
+		t.Fatalf("set item with a command list exit %d: %s", run.code, run.stderr)
+	}
+	get := localRun(t, env, "", "get", "legacy-ref")
+	if get.code != 0 || !strings.Contains(get.stdout, `expected commands: ["neowind"]`) {
+		t.Fatal("get did not display the expected commands")
+	}
+	list := localRun(t, env, "", "list", "--format", "json")
+	if list.code != 0 || !strings.Contains(list.stdout, `"expectedCommands"`) {
+		t.Fatal("JSON list did not expose the expected commands")
+	}
+	other := localRunNoTTY(t, env, "exec", "--env", "K=legacy-ref", "--", helperBin, "print-env")
+	if other.code != 0 || !strings.Contains(other.stdout, "K=<redacted:legacy-ref>") || !strings.Contains(other.stderr, "differs from the local credential's expected commands") {
+		t.Fatalf("unlisted consumer did not succeed with a warning and redacted output (exit %d)", other.code)
+	}
+	assertNoLocalLeak(t, "unlisted consumer", other.stdout, other.stderr)
 	argv := localRun(t, env, "", "exec", "--allow-argv", "--env", "K=my-ref", "--",
 		helperBin, "{{keyref:my-ref}}")
 	if argv.code != 10 {

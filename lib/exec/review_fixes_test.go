@@ -120,38 +120,19 @@ func TestLazyResolutionUsedOnSuccess(t *testing.T) {
 	}
 }
 
-// ---- review fix: per-item policy intersection (§7.3) ----
-
-func TestMultiItemCommandPolicyIsIntersection(t *testing.T) {
-	shell, err := ResolveCommand([]string{"sh"}, os.Getenv("PATH"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Item a whitelists the resolved shell; item b has the default deny-shells
-	// policy. Both secrets injected → sh must be rejected: a's
-	// whitelist never unlocks b's secret.
+func TestMultiItemCommandNameCheckKeepsPerItemDenials(t *testing.T) {
+	paired := mkRef(t, "a", fxSecret, true, false)
+	paired.Policy.CommandChecks = SkipCommandNameChecks
 	req := &Request{
 		EnvRefs: []string{"KA=a", "KB=b"},
 		Argv:    []string{"sh", "-c", "echo hi"},
 		Refs: map[string]*ResolvedRef{
-			"a": mkRefPolicy(t, "a", fxSecret, shell.Layers, nil),
-			"b": mkRefPolicy(t, "b", fxSecret, nil, nil),
+			"a": paired,
+			"b": mkRef(t, "b", fxSecret, true, false),
 		},
 	}
 	if code, _, _ := runReq(req); code != 10 {
 		t.Fatalf("union semantics: exit %d, want 10", code)
-	}
-	// Only the permissive item: the whitelist override works
-	// (design.md §7.3).
-	req2 := &Request{
-		EnvRefs: []string{"KA=a"},
-		Argv:    []string{"sh", "-c", "echo hi"},
-		Refs: map[string]*ResolvedRef{
-			"a": mkRefPolicy(t, "a", fxSecret, shell.Layers, nil),
-		},
-	}
-	if code, _, stderr := runReq(req2); code != 0 {
-		t.Fatalf("single whitelisted item rejected: exit %d: %s", code, stderr)
 	}
 }
 
@@ -162,8 +143,8 @@ func TestMultiItemHostsPolicyIsIntersection(t *testing.T) {
 		EnvRefs: []string{"KA=a", "KB=b"},
 		Argv:    []string{testBinary(t), "helper", "print-env", "https://api.openai.com/v1"},
 		Refs: map[string]*ResolvedRef{
-			"a": mkRefPolicy(t, "a", fxSecret, nil, []string{"api.openai.com"}),
-			"b": mkRefPolicy(t, "b", fxSecret, nil, []string{"other.example"}),
+			"a": mkRefWithHosts(t, "a", fxSecret, []string{"api.openai.com"}),
+			"b": mkRefWithHosts(t, "b", fxSecret, []string{"other.example"}),
 		},
 	}
 	if code, _, _ := runReq(req); code != 10 {
@@ -175,8 +156,8 @@ func TestMultiItemHostsPolicyIsIntersection(t *testing.T) {
 		EnvRefs: []string{"KA=a", "KB=b"},
 		Argv:    []string{testBinary(t), "helper", "print-env", "https://api.openai.com/v1"},
 		Refs: map[string]*ResolvedRef{
-			"a": mkRefPolicy(t, "a", fxSecret, nil, []string{"api.openai.com"}),
-			"b": mkRefPolicy(t, "b", fxSecret, nil, nil),
+			"a": mkRefWithHosts(t, "a", fxSecret, []string{"api.openai.com"}),
+			"b": mkRefWithHosts(t, "b", fxSecret, nil),
 		},
 	}
 	if code, _, _ := runReq(req2); code != 0 {
@@ -267,10 +248,9 @@ func TestStageFdFileUnlinksImmediately(t *testing.T) {
 
 // ---- helper ----
 
-func mkRefPolicy(t *testing.T, ref, value string, allowCommands, allowedHosts []string) *ResolvedRef {
+func mkRefWithHosts(t *testing.T, ref, value string, allowedHosts []string) *ResolvedRef {
 	t.Helper()
 	rr := mkRef(t, ref, value, true, false)
-	rr.Policy.AllowCommands = allowCommands
 	rr.Policy.AllowedHosts = allowedHosts
 	return rr
 }

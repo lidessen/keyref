@@ -151,7 +151,7 @@ func usage(w *os.File) {
 
 commands:
   init [--vault NAME]     create the local vault (key goes to the OS keyring)
-  set <ref> [--vault NAME]
+  set <ref> [--expect-command CMD] [--vault NAME]
                           store stdin in the selected or only writable vault
   import-env              import selected variables into a local vault
   get <ref> [--format text|json | --reveal]
@@ -207,8 +207,7 @@ exec flags:
   --pty                     run the child on a pty owned by keyref
   --reply REGEX=REF         type REF into the pty input when REGEX matches
                             the pre-redaction output (needs --pty; the item
-                            must be sensitivity=approval and its allowCommands
-                            must contain this argv0)
+                            must be sensitivity=approval)
   --timeout SECONDS         approval wait timeout (default 120, max 120)
 
   REF is an item ref. --env, --stdin and --fd also accept sms:<message_id>:
@@ -216,10 +215,9 @@ exec flags:
                             Face ID approval. Always approved (no standard
                             tier), never a {{keyref:...}} argv placeholder.
 
-  On the paired vault an item must name the commands it may run
-  (allowCommands on iOS; an empty list allows nothing, and commandPolicy
-  allow-all is the owner's explicit opt-out). Local execution uses the
-  built-in deny list. Remote execution also asks for terminal confirmation.
+  Paired vault access uses device and item grants or approval.
+  Local execution uses command names for warnings. Remote execution
+  rejects built-in command matches and asks for terminal confirmation.
 `)
 }
 
@@ -520,6 +518,9 @@ func printEntry(e *meta.Entry, format string) int {
 	if e.URL != "" {
 		fmt.Printf("url: %s\n", e.URL)
 	}
+	if len(e.ExpectedCommands) > 0 {
+		fmt.Printf("expected commands: %q\n", e.ExpectedCommands)
+	}
 	return 0
 }
 
@@ -811,7 +812,7 @@ func cmdExec(args []string) int {
 	dryRun := fs.Bool("dry-run", false, "check policy without resolving secret values or starting a child")
 	pty := fs.Bool("pty", false, "run the child on a pty owned by keyref (output still redacted)")
 	replies := multiFlag{}
-	fs.Var(&replies, "reply", "REGEX=REF type REF into the pty input when REGEX matches the pre-redaction output (needs --pty, approval item, allowCommands)")
+	fs.Var(&replies, "reply", "REGEX=REF type REF into the pty input when REGEX matches the pre-redaction output (needs --pty and an approval item)")
 	timeoutSecs := fs.Int64("timeout", 120, "approval wait timeout in seconds (approval items)")
 	sourceName := fs.String("vault", "", "vault to operate on")
 	prepareHelp(fs, args)
@@ -1490,18 +1491,14 @@ func resolveValueFor(stderr io.Writer, st *cache.Store, id *device.Identity, vau
 	return nil, exitcode.UnwrapFailed, "no-item-key"
 }
 
-// syncExecPolicy maps a synced item's meta policy onto the exec
-// engine's own policy type. Synced items require an explicit
-// allowCommands list: an empty list allows no command at all
-// (protocol v2 §H). The engine does not import itemcrypt.
+// syncExecPolicy maps the paired vault's metadata and leaves access to
+// the device grant and approval flow before decryption.
 func syncExecPolicy(p itemcrypt.MetaPolicy) exec.Policy {
 	return exec.Policy{
-		Sensitivity:      p.Sensitivity,
-		AllowCommands:    p.AllowCommands,
-		AllowedHosts:     p.AllowedHosts,
-		AllowArgv:        p.AllowArgv,
-		CommandPolicy:    p.CommandPolicy,
-		RequireAllowList: true,
+		Sensitivity:   p.Sensitivity,
+		AllowedHosts:  p.AllowedHosts,
+		AllowArgv:     p.AllowArgv,
+		CommandChecks: exec.SkipCommandNameChecks,
 	}
 }
 

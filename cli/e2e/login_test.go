@@ -19,9 +19,9 @@ func TestStdinLoginApprovalFlow(t *testing.T) {
 	const username = refApproval
 	o := setupPairedVault(t)
 	o.putItemFields(t, itemApproval, refApproval, "****", username, secretApprov, map[string]any{
-		"sensitivity": "approval", "commandPolicy": "deny-shells",
-		"allowCommands": []string{"helper"}, "allowedHosts": []string{"api.example.com"},
-		"allowArgv": false,
+		"sensitivity":  "approval",
+		"allowedHosts": []string{"api.example.com"},
+		"allowArgv":    false,
 	})
 	o.grantLater(t, itemApproval, wire.GrantKindView)
 	if sync := runCLI(t, "sync"); sync.code != 0 {

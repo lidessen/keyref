@@ -123,8 +123,8 @@ type Request struct {
 	// Pty runs the child on a pseudo-terminal owned by keyref (design.md
 	// §7.1); Stdin, when set, is forwarded into the pty input. Replies
 	// are the --reply REGEX=REF specs: their patterns match the child's
-	// raw output and type the referenced secret into the pty input. Both
-	// are gated by the double gate of §7.1 before anything runs.
+	// raw output and type the referenced secret into the pty input.
+	// Reply items must require approval (design §7.1).
 	Pty     bool
 	Stdin   io.Reader
 	Replies []Reply
@@ -304,10 +304,8 @@ func run(req *Request) (int, *Outcome) {
 		}
 	}
 
-	// --reply gates (design.md §7.1): BOTH that the item's allowCommands
-	// explicitly contains this argv0 AND sensitivity = approval — the
-	// approval screen shows the full pattern and a person is the
-	// gatekeeper. Missing either gate is exit 10 before anything runs.
+	// --reply requires a PTY and an item with sensitivity=approval
+	// (design §7.1). Reject before spawning or resolving a value.
 	if len(req.Replies) > 0 && !req.Pty {
 		fmt.Fprintln(req.Stderr, "keyref: --reply requires --pty")
 		return deny(10, "reply-needs-pty")
@@ -329,10 +327,6 @@ func run(req *Request) (int, *Outcome) {
 		if rr.Policy.Sensitivity != "approval" {
 			fmt.Fprintf(req.Stderr, "keyref: --reply requires item %s to have sensitivity=approval\n", rp.Ref)
 			return deny(10, "reply-sensitivity")
-		}
-		if len(req.Argv) > 0 && !allowCommandsContainArgv0(rr.Policy.AllowCommands, req.Argv[0]) {
-			fmt.Fprintf(req.Stderr, "keyref: --reply requires item %s allowCommands to contain argv0 explicitly\n", rp.Ref)
-			return deny(10, "reply-allowcommands")
 		}
 	}
 
@@ -374,11 +368,8 @@ func run(req *Request) (int, *Outcome) {
 		}
 	}
 
-	// Command policy: PATH resolution, shebang chasing, then each
-	// item's command policy (design.md §7.3, protocol v2 §H). The
-	// child's PATH is the sanitized one. Every simultaneously injected
-	// item's policy must be satisfied — an intersection, not a union: a
-	// permissive item never unlocks another item's secret.
+	// Resolve the child executable and its shebang chain before applying
+	// source-specific command warnings or checks (design §7.3).
 	childPath := "PATH=/usr/bin:/bin"
 	for _, kv := range baseEnv {
 		if strings.HasPrefix(kv, "PATH=") {
@@ -395,16 +386,24 @@ func run(req *Request) (int, *Outcome) {
 		}
 		return deny(18, "cannot-start")
 	}
+	warnOnSensitiveCommands := false
+	warnOnUnexpectedCommands := false
 	for _, ref := range outcome.Refs {
 		rr := req.Refs[ref]
-		if rr.Message {
-			continue // no item policy to intersect (design §14.5)
+		if rr.Message || rr.Policy.CommandChecks == SkipCommandNameChecks {
+			continue
 		}
 		for _, layer := range resolved.Layers {
+			if rr.Policy.CommandChecks == WarnOnCommandNames {
+				warnOnSensitiveCommands = warnOnSensitiveCommands || isSensitiveCommand(layer)
+				expected := rr.Policy.ExpectedCommands
+				warnOnUnexpectedCommands = warnOnUnexpectedCommands || (len(expected) > 0 && !commandInList(layer, expected))
+				continue
+			}
 			if ItemAllowsCommand(layer, rr.Policy) {
 				continue
 			}
-			fmt.Fprintln(req.Stderr, "keyref:", commandDenial(ref, layer, rr.Policy))
+			fmt.Fprintln(req.Stderr, "keyref:", commandDenial(layer))
 			return deny(10, "policy-command")
 		}
 	}
@@ -416,6 +415,13 @@ func run(req *Request) (int, *Outcome) {
 			fmt.Fprintln(req.Stderr, "keyref:", err)
 			return deny(10, "policy-hosts")
 		}
+	}
+
+	const credentialWarning = "This command can write injected credentials to files or send them elsewhere. Keep credential files out of agent context."
+	if warnOnUnexpectedCommands {
+		fmt.Fprintln(req.Stderr, "keyref: warning: a command differs from the local credential's expected commands.", credentialWarning)
+	} else if warnOnSensitiveCommands {
+		fmt.Fprintln(req.Stderr, "keyref: warning:", credentialWarning)
 	}
 
 	if argvHasPlaceholder {
@@ -869,8 +875,8 @@ func run(req *Request) (int, *Outcome) {
 	return childExit, outcome
 }
 
-// loginPreflight requires explicit command consent and keeps both login fields
-// on stdin. An unrelated environment or fd injection remains independent.
+// loginPreflight keeps both login fields on stdin. An unrelated environment
+// or fd injection remains independent.
 func loginPreflight(req *Request) string {
 	if req.StdinRef != "" || req.Pty {
 		return "--stdin-login cannot be combined with --stdin or --pty"
@@ -883,9 +889,6 @@ func loginPreflight(req *Request) string {
 	}
 	if len(req.Argv) == 0 || !filepath.IsAbs(req.Argv[0]) || HasArgvPlaceholder(req.Argv[:1]) {
 		return "--stdin-login requires a literal absolute command path"
-	}
-	if rr := req.Refs[req.LoginRef]; rr != nil && len(rr.Policy.AllowCommands) == 0 {
-		return "--stdin-login requires an explicit allowCommands policy for the item"
 	}
 	sameLogin := func(ref string) bool {
 		base, _, _ := SplitRefField(ref)
@@ -952,19 +955,6 @@ func guardedEnvEntry(name string, value []byte) string {
 func isPolicyErr(err error) bool {
 	var pe *PolicyError
 	return errors.As(err, &pe)
-}
-
-// allowCommandsContainArgv0 implements the explicit argv0 half of the
-// --reply double gate (design.md §7.1): the item's allowCommands must
-// name the command — by the literal argv0 or its basename.
-func allowCommandsContainArgv0(allowCommands []string, argv0 string) bool {
-	base := filepath.Base(argv0)
-	for _, w := range allowCommands {
-		if strings.EqualFold(w, argv0) || strings.EqualFold(w, base) {
-			return true
-		}
-	}
-	return false
 }
 
 // isStartErr reports a safe-to-start failure (exit 18 class).

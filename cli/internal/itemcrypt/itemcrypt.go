@@ -166,11 +166,25 @@ type Meta struct {
 
 // MetaPolicy is the per-item policy block (design.md §6.1).
 type MetaPolicy struct {
-	Sensitivity   string   `json:"sensitivity"`
-	CommandPolicy string   `json:"commandPolicy"`
-	AllowCommands []string `json:"allowCommands"`
-	AllowedHosts  []string `json:"allowedHosts"`
-	AllowArgv     bool     `json:"allowArgv"`
+	Sensitivity  string   `json:"sensitivity"`
+	AllowedHosts []string `json:"allowedHosts"`
+	AllowArgv    bool     `json:"allowArgv"`
+}
+
+// UnmarshalJSON accepts the retired command-name fields in encrypted v1
+// metadata. Their values have no effect on execution.
+func (p *MetaPolicy) UnmarshalJSON(data []byte) error {
+	type policy MetaPolicy
+	var fields struct {
+		policy
+		LegacyCommandPolicy string   `json:"commandPolicy"`
+		LegacyAllowCommands []string `json:"allowCommands"`
+	}
+	if err := unmarshalStrict(data, &fields); err != nil {
+		return err
+	}
+	*p = MetaPolicy(fields.policy)
+	return nil
 }
 
 // DecryptMeta decrypts an item meta ciphertext with a guarded meta key.

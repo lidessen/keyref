@@ -21,7 +21,7 @@ func TestLocalLoginAndPolicyOptIn(t *testing.T) {
 		t.Fatalf("init: %s", r.stderr)
 	}
 	const user, password = "fixture-user", "fixture-password"
-	if r := localRun(t, env, password, "set", "login", "--username", user, "--url", "https://example.test", "--allow-command", filepath.Base(helperBin), "--allow-argv"); r.code != 0 {
+	if r := localRun(t, env, password, "set", "login", "--username", user, "--url", "https://example.test", "--allow-argv"); r.code != 0 {
 		t.Fatalf("set: %s", r.stderr)
 	}
 	for _, args := range [][]string{{"get", "login", "--format", "json"}, {"list", "--format", "json"}} {
@@ -32,7 +32,7 @@ func TestLocalLoginAndPolicyOptIn(t *testing.T) {
 	}
 	digest := sha256.Sum256([]byte(user + "\n" + password + "\n"))
 	r := localRun(t, env, "", "exec", "--stdin-login", "login", "--", helperBin, "login", hex.EncodeToString(digest[:]))
-	if r.code != 0 || r.stdout != "***\n***\n" || strings.Contains(r.stderr, user) || strings.Contains(r.stderr, password) {
+	if r.code != 0 || r.stdout != "***\n***\n" || r.stderr != "" {
 		t.Fatalf("login exit %d: %q %q", r.code, r.stdout, r.stderr)
 	}
 	r = localRun(t, env, "", "exec", "--env", "K=login", "--", helperBin, "print-env")
@@ -62,7 +62,7 @@ func TestLocalLoginAndPolicyOptIn(t *testing.T) {
 		}
 		setArgs := []string{"set", "python-secret"}
 		for _, layer := range resolved.Layers {
-			setArgs = append(setArgs, "--allow-command", layer)
+			setArgs = append(setArgs, "--expect-command", layer)
 		}
 		if r = localRun(t, env, password, setArgs...); r.code != 0 {
 			t.Fatal(r.stderr)
@@ -76,7 +76,7 @@ func TestLocalLoginAndPolicyOptIn(t *testing.T) {
 			t.Fatalf("argv without item consent: %d", r.code)
 		}
 	}
-	if r = localRun(t, env, password, "set", "plain", "--allow-command", filepath.Base(helperBin)); r.code != 0 {
+	if r = localRun(t, env, password, "set", "plain", "--expect-command", filepath.Base(helperBin)); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	r = localRun(t, env, "", "exec", "--stdin-login", "plain", "--", helperBin, "login", hex.EncodeToString(digest[:]))
@@ -91,7 +91,7 @@ func TestLocalLoginFields(t *testing.T) {
 		t.Fatal(r.stderr)
 	}
 	const user, password = "fixture-user", "fixture-password"
-	if r := localRun(t, env, password, "set", "login", "--type", "login", "--username", user, "--url", "https://example.test", "--allow-command", filepath.Base(helperBin), "--allow-argv"); r.code != 0 {
+	if r := localRun(t, env, password, "set", "login", "--type", "login", "--username", user, "--url", "https://example.test", "--expect-command", filepath.Base(helperBin), "--allow-argv"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	r := localRun(t, env, "", "get", "login")
@@ -116,7 +116,7 @@ func TestLocalLoginFields(t *testing.T) {
 	if one.code != 0 || strings.Contains(one.stdout+one.stderr, user) || strings.Contains(one.stdout+one.stderr, password) || !strings.Contains(one.stdout, "redacted") || !strings.Contains(one.stderr, "redacted") {
 		t.Fatalf("single field: %d %q %q", one.code, one.stdout, one.stderr)
 	}
-	if r := localRun(t, env, password, "set", "plain", "--allow-command", filepath.Base(helperBin)); r.code != 0 {
+	if r := localRun(t, env, password, "set", "plain", "--expect-command", filepath.Base(helperBin)); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	for _, field := range []string{"username", "password"} {

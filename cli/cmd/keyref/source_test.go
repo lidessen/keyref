@@ -28,10 +28,10 @@ func TestLocalExecPolicy(t *testing.T) {
 		t.Fatalf("sensitivity = %q", ref.Policy.Sensitivity)
 	}
 	if !exec.ItemAllowsCommand("curl", ref.Policy) {
-		t.Fatal("an ordinary command should be allowed under deny-shells")
+		t.Fatal("an ordinary command should be allowed")
 	}
-	if exec.ItemAllowsCommand("sh", ref.Policy) {
-		t.Fatal("sh must stay denied for a local entry")
+	if ref.Policy.CommandChecks != exec.WarnOnCommandNames || !exec.ItemAllowsCommand("sh", ref.Policy) {
+		t.Fatal("the built-in command list should be advisory for local entries")
 	}
 	named := localExecRef(&local.Meta{
 		Ref: "my-ref",
@@ -212,13 +212,13 @@ func TestResolveSourceFailsClosedOnUnreadableCache(t *testing.T) {
 }
 
 func TestLocalExecOptInAndLoginEntry(t *testing.T) {
-	m := local.Meta{Ref: "login", Type: "login", Username: "person", URL: "https://example.test", Policy: local.Policy{AllowCommands: []string{"python3"}, AllowArgv: true}}
+	m := local.Meta{Ref: "login", Type: "login", Username: "person", URL: "https://example.test", Policy: local.Policy{ExpectedCommands: []string{"python3"}, AllowArgv: true}}
 	r := localExecRef(&m)
-	if !r.Policy.AllowArgv || !exec.ItemAllowsCommand("python3", r.Policy) || exec.ItemAllowsCommand("sh", r.Policy) {
+	if !r.Policy.AllowArgv || !exec.ItemAllowsCommand("python3", r.Policy) || !exec.ItemAllowsCommand("sh", r.Policy) || r.Policy.CommandChecks != exec.WarnOnCommandNames {
 		t.Fatalf("policy: %+v", r.Policy)
 	}
 	e := localEntry(m)
-	if e.Type != "login" || e.Username != m.Username || e.URL != m.URL {
+	if e.Type != "login" || e.Username != m.Username || e.URL != m.URL || len(e.ExpectedCommands) != 1 || e.ExpectedCommands[0] != "python3" {
 		t.Fatalf("entry: %+v", e)
 	}
 }

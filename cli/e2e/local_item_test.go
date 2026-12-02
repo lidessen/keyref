@@ -48,9 +48,9 @@ func (o *owner) putLocalItem(t *testing.T, itemID, ref, masked, secretValue stri
 		"v": 1, "ref": ref, "name": ref + " name", "description": "local fixture",
 		"type": "totp_seed", "masked": masked, "injectable": true,
 		"policy": map[string]any{
-			"sensitivity": "approval", "commandPolicy": "deny-shells",
-			"allowCommands": []string{"helper"}, "allowedHosts": []string{"api.example.com"},
-			"allowArgv": false,
+			"sensitivity":  "approval",
+			"allowedHosts": []string{"api.example.com"},
+			"allowArgv":    false,
 		},
 	}
 	metaJSON, _ := json.Marshal(meta)

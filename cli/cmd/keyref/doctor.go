@@ -17,6 +17,7 @@ import (
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/source"
+	"github.com/lidessen/keyref/lib/local"
 	"golang.org/x/term"
 )
 
@@ -153,9 +154,8 @@ func doctorSchema(path string, kind source.Kind) (string, string) {
 		return "invalid or legacy local schema", id
 	}
 	rows.Close()
-	// Version 0 is the pre-migration format; opening the vault upgrades its
-	// encrypted metadata to version 1. Doctor must remain read-only.
-	if version != 0 && version != 1 {
+	// Opening an older vault migrates its metadata. Doctor stays read-only.
+	if version < 0 || version > local.MetadataSchemaVersion {
 		return fmt.Sprintf("unsupported schema version %d", version), id
 	}
 	return "ok (metadata only; key not verified)", id

@@ -300,12 +300,12 @@ func cmdSet(args []string) int {
 	sourceName := fs.String("vault", "", "vault to operate on")
 	raw := fs.Bool("raw", false, "store piped stdin byte for byte (default: strip one trailing newline)")
 	description := fs.String("description", "", "description stored in the entry meta")
-	var allowHosts, allowCommands stringList
+	var allowHosts, expectedCommands stringList
 	allowArgv := fs.Bool("allow-argv", false, "allow secret injection into arguments")
 	entryType := fs.String("type", "", "entry type: secret or login")
 	username := fs.String("username", "", "store a login with this username")
 	loginURL := fs.String("url", "", "login URL (requires --username)")
-	fs.Var(&allowCommands, "allow-command", "allow a command (repeatable)")
+	fs.Var(&expectedCommands, "expect-command", "name an expected local consumer command for warnings (repeatable)")
 	fs.Var(&allowHosts, "allow-host", "allow hosts of HTTP(S) URLs passed in argv (repeatable)")
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
@@ -313,7 +313,7 @@ func cmdSet(args []string) int {
 		return parseExit(err)
 	}
 	if len(rest) != 1 {
-		return fatalf(2, "usage: keyref set <ref> [--raw] [--description TEXT] [--allow-host HOST] [--allow-command CMD] [--allow-argv] [--username USER] [--url URL] [--vault NAME]  (the secret is read from stdin)")
+		return fatalf(2, "usage: keyref set <ref> [--raw] [--description TEXT] [--allow-host HOST] [--expect-command CMD] [--allow-argv] [--username USER] [--url URL] [--vault NAME]  (the secret is read from stdin)")
 	}
 	ref := rest[0]
 	if !local.ValidRef(ref) {
@@ -322,7 +322,7 @@ func cmdSet(args []string) int {
 	if *entryType != "" && *entryType != "secret" && *entryType != "login" {
 		return fatalf(2, "--type must be secret or login")
 	}
-	opts := local.PutOptions{Description: *description, AllowedHosts: allowHosts, AllowCommands: allowCommands, AllowArgv: *allowArgv, URL: *loginURL}
+	opts := local.PutOptions{Description: *description, AllowedHosts: allowHosts, ExpectedCommands: expectedCommands, AllowArgv: *allowArgv, URL: *loginURL}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "username" {
 			opts.Username = username
@@ -364,7 +364,7 @@ func cmdSet(args []string) int {
 	}
 	if client != nil {
 		defer clear(client.session.VaultKey)
-		if len(allowHosts) > 0 || len(allowCommands) > 0 || *allowArgv || opts.Username != nil || *loginURL != "" {
+		if len(allowHosts) > 0 || len(expectedCommands) > 0 || *allowArgv || opts.Username != nil || *loginURL != "" {
 			return fatalf(2, "local policy and login flags are available for local sources")
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -495,7 +495,7 @@ func cmdDelete(args []string) int {
 func confirmReveal(ref string) error {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return fmt.Errorf("--reveal needs a controlling terminal to confirm: %v", err)
+		return fmt.Errorf("--reveal needs a controlling terminal to confirm; for automation use keyref exec to inject the credential into the consuming command: %v", err)
 	}
 	defer tty.Close()
 	if _, err := fmt.Fprintf(tty, "print the raw value of %q? [y/N] ", ref); err != nil {
@@ -582,13 +582,14 @@ func localEntry(m local.Meta) meta.Entry {
 	}
 	return meta.Entry{
 		Username: m.Username, URL: m.URL,
-		Ref:         m.Ref,
-		Name:        m.Ref,
-		Description: m.Description,
-		Type:        entryType,
-		Masked:      m.Masked,
-		Sensitivity: "standard",
-		Injectable:  true,
+		Ref:              m.Ref,
+		Name:             m.Ref,
+		Description:      m.Description,
+		Type:             entryType,
+		Masked:           m.Masked,
+		Sensitivity:      "standard",
+		Injectable:       true,
+		ExpectedCommands: m.Policy.ExpectedCommands,
 	}
 }
 
@@ -703,11 +704,11 @@ func localExecRef(m *local.Meta) *exec.ResolvedRef {
 		Ref:        m.Ref,
 		Injectable: true,
 		Policy: exec.Policy{
-			Sensitivity:   "standard",
-			CommandPolicy: "deny-shells",
-			AllowedHosts:  m.Policy.AllowedHosts,
-			AllowCommands: m.Policy.AllowCommands,
-			AllowArgv:     m.Policy.AllowArgv,
+			Sensitivity:      "standard",
+			AllowedHosts:     m.Policy.AllowedHosts,
+			ExpectedCommands: m.Policy.ExpectedCommands,
+			AllowArgv:        m.Policy.AllowArgv,
+			CommandChecks:    exec.WarnOnCommandNames,
 		},
 	}
 }

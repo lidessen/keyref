@@ -26,7 +26,7 @@ func TestLocalRenamePreservesCLIAndLibraryLogin(t *testing.T) {
 	}
 	if r := localRun(t, env, localSecret, "set", "old-login", "--type", "login", "--username", username,
 		"--url", "https://example.test", "--description", "test login", "--allow-host", "example.test",
-		"--allow-command", filepath.Base(helperBin), "--allow-argv"); r.code != 0 {
+		"--expect-command", filepath.Base(helperBin), "--allow-argv"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	vault, err := local.Open(filepath.Join(home, "local.db"), key)
@@ -78,7 +78,7 @@ func TestLocalCredentialCommandDiagnostics(t *testing.T) {
 	if r := localRun(t, env, "", "init"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
-	if r := localRun(t, env, localSecret, "set", "plain", "--allow-command", filepath.Base(helperBin)); r.code != 0 {
+	if r := localRun(t, env, localSecret, "set", "plain", "--expect-command", filepath.Base(helperBin)); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	if r := localRun(t, env, "", "exec", "--dry-run", "--stdin-login", "plain", "--", helperBin); r.code != 15 || !strings.Contains(r.stderr, "requires a login item") {

@@ -46,7 +46,7 @@ var (
 	ErrInvalidRef = errors.New("invalid ref")
 	// ErrInvalidValueSize reports a value of 0 bytes or more than 1 MiB.
 	ErrInvalidValueSize = errors.New("invalid local secret size")
-	// ErrMetaTooLarge reports a sealed meta blob over the 64 KiB bound.
+	// ErrMetaTooLarge reports a sealed meta blob over the metadata size limit.
 	ErrMetaTooLarge = errors.New("local entry meta is too large")
 	// ErrClosed reports an operation on a closed store.
 	ErrClosed = errors.New("local vault closed")
@@ -126,7 +126,9 @@ func sqlFailure(ctx context.Context, sentinel error, msg string, cause error) er
 }
 
 const maxValue = 1 << 20
-const maxMeta = 64 << 10
+
+// The extra three bytes let metadata at the old limit fit the longer command key.
+const maxMeta = (64 << 10) + 3
 
 // writeCap is the vault's total write budget: the metadata row's counter
 // is a 32-bit value and the last writable state is exactly this many
@@ -134,16 +136,16 @@ const maxMeta = 64 << 10
 const writeCap = int64(4294967295)
 const checkText = "keyref-local-v1"
 
-// Policy holds the command, argv and URL host restrictions for local execution.
+// Policy holds expected consumer names, argv permission and URL host restrictions.
 type Policy struct {
-	AllowedHosts  []string `json:"allowedHosts"`
-	AllowCommands []string `json:"allowCommands,omitempty"`
-	AllowArgv     bool     `json:"allowArgv,omitempty"`
+	AllowedHosts     []string `json:"allowedHosts"`
+	ExpectedCommands []string `json:"expectedCommands,omitempty"`
+	AllowArgv        bool     `json:"allowArgv,omitempty"`
 }
 
 func (p Policy) valid() bool {
-	for _, host := range append(append([]string{}, p.AllowedHosts...), p.AllowCommands...) {
-		if host == "" || strings.ContainsRune(host, 0) {
+	for _, entry := range append(append([]string{}, p.AllowedHosts...), p.ExpectedCommands...) {
+		if entry == "" || strings.ContainsRune(entry, 0) {
 			return false
 		}
 	}
@@ -174,12 +176,12 @@ type Meta struct {
 // the description and policy, because a caller that does not know the
 // value must not be able to widen its policy (design.md §17.4).
 type PutOptions struct {
-	Description   string
-	AllowedHosts  []string
-	AllowCommands []string
-	AllowArgv     bool
-	Username      *string
-	URL           string
+	Description      string
+	AllowedHosts     []string
+	ExpectedCommands []string
+	AllowArgv        bool
+	Username         *string
+	URL              string
 }
 
 // maskPrefixes is the §6.1 longest-prefix table used for non-password
@@ -378,7 +380,7 @@ func open(path string, key []byte, create bool) (*Store, error) {
 			return fail(classify(ErrInvalidStore, "invalid local vault: could not initialize a new vault", e))
 		}
 		defer tx.Rollback()
-		if _, e = tx.Exec(`CREATE TABLE metadata (id TEXT NOT NULL, check_blob BLOB NOT NULL, writes INTEGER NOT NULL); CREATE TABLE entries (id TEXT PRIMARY KEY, meta BLOB NOT NULL, blob BLOB NOT NULL); PRAGMA user_version = 1;`); e == nil {
+		if _, e = tx.Exec(`CREATE TABLE metadata (id TEXT NOT NULL, check_blob BLOB NOT NULL, writes INTEGER NOT NULL); CREATE TABLE entries (id TEXT PRIMARY KEY, meta BLOB NOT NULL, blob BLOB NOT NULL); ` + setLocalMetadataVersion); e == nil {
 			_, e = tx.Exec("INSERT INTO metadata(id,check_blob,writes) VALUES (?,?,1)", s.id, blob)
 		}
 		if e == nil {
@@ -422,7 +424,7 @@ func open(path string, key []byte, create bool) (*Store, error) {
 			wipe()
 			return fail(classify(ErrCorruptStore, "corrupt local vault: could not migrate the schema", e))
 		}
-		if e := s.migrateCommandPolicy(); e != nil {
+		if e := s.migrateExpectedCommands(); e != nil {
 			wipe()
 			return fail(classify(ErrCorruptStore, "could not migrate local credential metadata", e))
 		}
@@ -540,7 +542,7 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 	if len(value) == 0 || len(value) > maxValue {
 		return false, ErrInvalidValueSize
 	}
-	if !(Policy{AllowedHosts: opts.AllowedHosts, AllowCommands: opts.AllowCommands}).valid() || (opts.Username == nil && opts.URL != "") {
+	if !(Policy{AllowedHosts: opts.AllowedHosts, ExpectedCommands: opts.ExpectedCommands}).valid() || (opts.Username == nil && opts.URL != "") {
 		return false, ErrInvalidStore
 	}
 	id, err := s.entryID(ref)
@@ -555,9 +557,9 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 		Bytes:       len(value),
 		UpdatedAt:   time.Now().UnixMilli(),
 		Policy: Policy{
-			AllowedHosts:  append([]string{}, opts.AllowedHosts...),
-			AllowCommands: append([]string(nil), opts.AllowCommands...),
-			AllowArgv:     opts.AllowArgv,
+			AllowedHosts:     append([]string{}, opts.AllowedHosts...),
+			ExpectedCommands: append([]string(nil), opts.ExpectedCommands...),
+			AllowArgv:        opts.AllowArgv,
 		},
 	}
 	stored := value

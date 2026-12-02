@@ -9,39 +9,22 @@ import (
 	"github.com/lidessen/keyref/proto/wire"
 )
 
-// The protocol-v2 H/I additions (design.md §7.3, §6.6), end to
-// end against the real server and CLI:
-//
-//   - H: a paired-vault item must name its commands. An empty
-//     allowCommands list allows nothing unless the owner turned shell
-//     refusal off (commandPolicy = allow-all); the built-in deny list is
-//     never a fallback there.
-//   - I: approval is orthogonal to where the secret lives. A standard
-//     item this device holds no use grant for goes through the approval
-//     round, and the one-time item key is not cached.
-
 const (
 	itemBare     = "b00b0000b00b0000b00b0000b00b0000"
 	refBare      = "bare-prod"
 	secretBare   = "{{API_KEY_bare0001}}"
-	itemOpenAll  = "0bee00000bee00000bee00000bee0000"
-	refOpenAll   = "open-prod"
-	secretOpen   = "{{API_KEY_open0002}}"
+	itemLegacy   = "0bee00000bee00000bee00000bee0000"
+	refLegacy    = "legacy-prod"
+	secretLegacy = "{{API_KEY_open0002}}"
 	itemNoGrant  = "a0a00000a0a00000a0a00000a0a00000"
 	refNoGrant   = "nogrant-prod"
 	secretNoGrnt = "{{API_KEY_nogr0003}}"
 )
 
-// TestPairedVaultRequiresAllowCommands pins §H: an item with an empty
-// allowCommands list and the default commandPolicy is unusable, even for
-// a command the built-in deny list would never have caught. The refusal
-// is exit 10 before the child exists and names iOS as the place to fix
-// it.
-func TestPairedVaultRequiresAllowCommands(t *testing.T) {
+func TestPairedVaultUsesExistingGrantWithoutCommandNames(t *testing.T) {
 	o := setupPairedVault(t)
 	o.putItemPolicy(t, itemBare, refBare, "sk-****bbbb", secretBare, map[string]any{
-		"sensitivity": "standard", "commandPolicy": "deny-shells",
-		"allowCommands": []string{}, "allowedHosts": []string{}, "allowArgv": false,
+		"sensitivity": "standard", "allowedHosts": []string{}, "allowArgv": false,
 	})
 	o.grantLater(t, itemBare, wire.GrantKindView)
 	o.grantLater(t, itemBare, wire.GrantKindUse)
@@ -50,49 +33,35 @@ func TestPairedVaultRequiresAllowCommands(t *testing.T) {
 	}
 
 	ex := runCLI(t, "exec", "--env", "K="+refBare, "--", helperBin, "print-env")
-	if ex.code != 10 {
-		t.Fatalf("empty allowCommands exec exit %d, want 10\nstdout: %s\nstderr: %s", ex.code, ex.stdout, ex.stderr)
-	}
-	if !strings.Contains(ex.stderr, "iOS") || !strings.Contains(ex.stderr, "allowCommands") {
-		t.Fatalf("denial must point at allowCommands on iOS: %s", ex.stderr)
-	}
-	if strings.Contains(ex.stdout, "K=") {
-		t.Fatalf("the child ran despite the policy rejection: %q", ex.stdout)
+	if ex.code != 0 || ex.stdout != "K=<redacted:"+refBare+">\n" {
+		t.Fatalf("paired exec did not use the grant with redacted output (exit %d)", ex.code)
 	}
 	assertNotContains(t, "bare item exec", secretBare, ex.stdout, ex.stderr)
 
-	// No approval request was created: the policy check precedes it
-	// (design §15).
 	var list wire.ApprovalListResponse
 	o.do(t, "GET", "/v1/approvals?status=pending", nil, &list)
 	if len(list.Approvals) != 0 {
-		t.Fatalf("a policy-rejected exec created %d pending approvals", len(list.Approvals))
+		t.Fatalf("exec with an existing grant created %d pending approvals", len(list.Approvals))
 	}
 }
 
-// TestAllowAllCommandPolicyOptsOut pins the other half of §H:
-// commandPolicy = allow-all is the owner's explicit opt-out, so an empty
-// allowCommands list runs the command. A whitelist still tightens it.
-func TestAllowAllCommandPolicyOptsOut(t *testing.T) {
+func TestPairedVaultIgnoresRetiredCommandNameFields(t *testing.T) {
 	o := setupPairedVault(t)
-	o.putItemPolicy(t, itemOpenAll, refOpenAll, "sk-****cccc", secretOpen, map[string]any{
-		"sensitivity": "standard", "commandPolicy": "allow-all",
-		"allowCommands": []string{}, "allowedHosts": []string{}, "allowArgv": false,
+	o.putItemPolicy(t, itemLegacy, refLegacy, "sk-****cccc", secretLegacy, map[string]any{
+		"sensitivity": "standard", "commandPolicy": "deny-shells",
+		"allowCommands": []string{"helper"}, "allowedHosts": []string{}, "allowArgv": false,
 	})
-	o.grantLater(t, itemOpenAll, wire.GrantKindView)
-	o.grantLater(t, itemOpenAll, wire.GrantKindUse)
+	o.grantLater(t, itemLegacy, wire.GrantKindView)
+	o.grantLater(t, itemLegacy, wire.GrantKindUse)
 	if sync := runCLI(t, "sync"); sync.code != 0 {
 		t.Fatalf("sync exit %d: %s", sync.code, sync.stderr)
 	}
 
-	ex := runCLI(t, "exec", "--env", "K="+refOpenAll, "--", helperBin, "print-env")
-	if ex.code != 0 {
-		t.Fatalf("allow-all exec exit %d: %s %s", ex.code, ex.stdout, ex.stderr)
+	ex := runCLI(t, "exec", "--env", "K="+refLegacy, "--", "/usr/bin/printenv", "K")
+	if ex.code != 0 || ex.stdout != "<redacted:"+refLegacy+">\n" {
+		t.Fatalf("legacy paired item did not run with redacted output (exit %d)", ex.code)
 	}
-	if !strings.Contains(ex.stdout, "K=<redacted:"+refOpenAll+">") {
-		t.Fatalf("allow-all exec output not redacted:\n%s", ex.stdout)
-	}
-	assertNotContains(t, "allow-all exec", secretOpen, ex.stdout, ex.stderr)
+	assertNotContains(t, "legacy paired exec", secretLegacy, ex.stdout, ex.stderr)
 }
 
 // TestStandardItemWithoutUseGrantRequiresApproval pins §I: an item whose
@@ -103,8 +72,7 @@ func TestAllowAllCommandPolicyOptsOut(t *testing.T) {
 func TestStandardItemWithoutUseGrantRequiresApproval(t *testing.T) {
 	o := setupPairedVault(t)
 	o.putItemPolicy(t, itemNoGrant, refNoGrant, "sk-****dddd", secretNoGrnt, map[string]any{
-		"sensitivity": "standard", "commandPolicy": "deny-shells",
-		"allowCommands": []string{"helper"}, "allowedHosts": []string{"api.example.com"},
+		"sensitivity": "standard", "allowedHosts": []string{"api.example.com"},
 		"allowArgv": false,
 	})
 	// View only: no long-lived item key, so exec must ask the phone.

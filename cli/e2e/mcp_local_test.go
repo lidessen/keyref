@@ -106,7 +106,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 	if run := localRun(t, env, "", "init"); run.code != 0 {
 		t.Fatalf("init exit %d: %s", run.code, run.stderr)
 	}
-	if run := localRun(t, env, localSecret, "set", "tok"); run.code != 0 {
+	if run := localRun(t, env, localSecret, "set", "tok", "--expect-command", filepath.Base(helperBin)); run.code != 0 {
 		t.Fatalf("set exit %d: %s", run.code, run.stderr)
 	}
 
@@ -132,7 +132,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 
 	// get: the sealed mask, never the secret.
 	text = mcpText(t, m.tool(t, "get", map[string]any{"ref": "tok"}))
-	if !strings.Contains(text, `"masked":`) {
+	if !strings.Contains(text, `"masked":`) || !strings.Contains(text, `"expectedCommands"`) {
 		t.Fatalf("mcp local get: %q", text)
 	}
 	assertNoLocalLeak(t, "mcp local get", text)
@@ -153,6 +153,15 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 		t.Fatalf("mcp local exec: %q", text)
 	}
 	assertNoLocalLeak(t, "mcp local exec", text)
+
+	text = mcpText(t, m.tool(t, "exec", map[string]any{
+		"argv": []any{"/usr/bin/printenv", "K"},
+		"env":  map[string]any{"K": "tok"},
+	}))
+	if !strings.Contains(text, "<redacted:tok>") || !strings.Contains(text, "exit_code: 0") || !strings.Contains(text, "differs from the local credential's expected commands") {
+		t.Fatal("MCP exec result did not include the warning and redacted output")
+	}
+	assertNoLocalLeak(t, "mcp local exec with warning", text)
 
 	// The session is pinned: moving the configured default elsewhere
 	// while it runs cannot move it to another vault (§17.5).

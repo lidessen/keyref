@@ -89,7 +89,8 @@ func TestDoctorLocalSchemaVersionsAndColumns(t *testing.T) {
 	}{
 		{"version 0", "PRAGMA user_version = 0", "ok (metadata only; key not verified)"},
 		{"version 1", "PRAGMA user_version = 1", "ok (metadata only; key not verified)"},
-		{"unknown version", "PRAGMA user_version = 2", "unsupported schema version 2"},
+		{"version 2", "PRAGMA user_version = 2", "ok (metadata only; key not verified)"},
+		{"unknown version", "PRAGMA user_version = 3", "unsupported schema version 3"},
 		{"missing entries table", "PRAGMA user_version = 0; DROP TABLE entries", "invalid or legacy local schema"},
 		{"missing entries column", "PRAGMA user_version = 0; ALTER TABLE entries DROP COLUMN meta", "invalid or legacy local schema"},
 		{"missing metadata column", "PRAGMA user_version = 0; ALTER TABLE metadata DROP COLUMN writes", "invalid local schema or metadata"},
@@ -195,10 +196,11 @@ func TestExecDryRunDoesNotSpawnOrExposeValues(t *testing.T) {
 		argv []string
 		ref  string
 		want int
+		warn bool
 	}{
-		{"allowed", []string{"/usr/bin/touch", marker}, "sample", 0},
-		{"denied", []string{"/bin/sh", "-c", "exit 0"}, "sample", 10},
-		{"missing", []string{"/usr/bin/touch", marker}, "absent", 11},
+		{"allowed", []string{"/usr/bin/touch", marker}, "sample", 0, false},
+		{"advisory", []string{"/usr/bin/tee", marker}, "sample", 0, true},
+		{"missing", []string{"/usr/bin/touch", marker}, "absent", 11, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, stderr bytes.Buffer
@@ -206,6 +208,9 @@ func TestExecDryRunDoesNotSpawnOrExposeValues(t *testing.T) {
 			code := runLocalExec(p, opts, spec)
 			if code != tc.want {
 				t.Fatalf("exit %d; stderr %s", code, stderr.String())
+			}
+			if strings.Contains(stderr.String(), "Keep credential files out of agent context") != tc.warn {
+				t.Fatal("unexpected advisory warning state")
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Fatal("child spawned")

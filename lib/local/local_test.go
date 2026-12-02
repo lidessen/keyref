@@ -688,11 +688,11 @@ func TestLocalMetaRejectsMalformedPlaintext(t *testing.T) {
 	for name, plain := range map[string][]byte{
 		"empty host":    []byte(`{"v":1,"ref":"tok","masked":"***","bytes":10,"policy":{"allowedHosts":[""]}}`),
 		"nul host":      []byte(`{"v":1,"ref":"tok","masked":"***","bytes":10,"policy":{"allowedHosts":["api\u0000.example"]}}`),
-		"unknown field": []byte(`{"v":1,"ref":"tok","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"allowCommands":[],"allowedHosts":[]},"future":true}`),
-		"wrong version": []byte(`{"v":2,"ref":"tok","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"allowCommands":[],"allowedHosts":[]}}`),
-		"ref mismatch":  []byte(`{"v":1,"ref":"other","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"allowCommands":[],"allowedHosts":[]}}`),
-		"empty masked":  []byte(`{"v":1,"ref":"tok","description":"","masked":"","bytes":10,"updated_at":0,"policy":{"allowCommands":[],"allowedHosts":[]}}`),
-		"trailing data": []byte(`{"v":1,"ref":"tok","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"allowCommands":[],"allowedHosts":[]}} {}`),
+		"unknown field": []byte(`{"v":1,"ref":"tok","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"expectedCommands":[],"allowedHosts":[]},"future":true}`),
+		"wrong version": []byte(`{"v":2,"ref":"tok","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"expectedCommands":[],"allowedHosts":[]}}`),
+		"ref mismatch":  []byte(`{"v":1,"ref":"other","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"expectedCommands":[],"allowedHosts":[]}}`),
+		"empty masked":  []byte(`{"v":1,"ref":"tok","description":"","masked":"","bytes":10,"updated_at":0,"policy":{"expectedCommands":[],"allowedHosts":[]}}`),
+		"trailing data": []byte(`{"v":1,"ref":"tok","description":"","masked":"***","bytes":10,"updated_at":0,"policy":{"expectedCommands":[],"allowedHosts":[]}} {}`),
 	} {
 		sealed, err := keycrypto.SealBlob(s.metaKey, aad, plain)
 		if err != nil {
