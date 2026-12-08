@@ -37,6 +37,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/lidessen/keyref/server/internal/accountvault"
 	"github.com/lidessen/keyref/server/internal/api"
@@ -92,7 +93,8 @@ func usage(w *os.File) {
 environment: KEYREF_DATA, KEYREF_DOMAIN, KEYREF_ACME_EMAIL, KEYREF_LISTEN,
              KEYREF_ENFORCE_QUOTAS, KEYREF_VERCEL, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN,
              KEYREF_APN_KEY_PATH, KEYREF_APN_KEY_ID,
-             KEYREF_TEAM_ID, KEYREF_APN_TOPIC, KEYREF_APN_ENV
+             KEYREF_TEAM_ID, KEYREF_APN_TOPIC, KEYREF_APN_ENV,
+             KEYREF_REMOTE_SESSION_TTL
 `)
 }
 
@@ -162,6 +164,15 @@ func serve(args []string) error {
 		vault, err := accountvault.Open(ctx, st, key, clientID, ids)
 		if err != nil {
 			return err
+		}
+		if value := os.Getenv("KEYREF_REMOTE_SESSION_TTL"); value != "" {
+			ttl, err := time.ParseDuration(value)
+			if err != nil {
+				return fmt.Errorf("KEYREF_REMOTE_SESSION_TTL must be a Go duration, such as 12h")
+			}
+			if err := vault.SetSessionTTL(ttl); err != nil {
+				return fmt.Errorf("KEYREF_REMOTE_SESSION_TTL: %w", err)
+			}
 		}
 		vault.SetVercel(vercel)
 		if err := vault.ConfigureBrowserOAuth(os.Getenv("KEYREF_GITHUB_CLIENT_SECRET"), os.Getenv("KEYREF_GITHUB_CALLBACK_URL")); err != nil {

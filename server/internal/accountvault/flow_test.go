@@ -3,6 +3,7 @@ package accountvault
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -21,6 +22,54 @@ import (
 	"github.com/lidessen/keyref/proto/remote"
 	"github.com/lidessen/keyref/server/internal/store"
 )
+
+func TestSessionTTL(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	v, err := Open(ctx, st, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)), "fixture", "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExpiry := func(t *testing.T, ttl time.Duration) {
+		t.Helper()
+		before := time.Now()
+		session, err := v.issue(ctx, 42)
+		after := time.Now()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear(session.VaultKey)
+		digest := sha256.Sum256([]byte(session.Token))
+		var expires int64
+		if err := st.DB().QueryRowContext(ctx, "SELECT expires FROM account_sessions WHERE token_hash = ?", digest[:]).Scan(&expires); err != nil {
+			t.Fatal(err)
+		}
+		if expires < before.Add(ttl).UnixMilli() || expires > after.Add(ttl).UnixMilli() {
+			t.Fatalf("session expiry %d is outside issuance window for TTL %s", expires, ttl)
+		}
+	}
+	checkExpiry(t, 12*time.Hour)
+	for _, ttl := range []time.Duration{time.Minute, 36 * time.Hour, 2160 * time.Hour} {
+		if err := v.SetSessionTTL(ttl); err != nil {
+			t.Fatal(err)
+		}
+		checkExpiry(t, ttl)
+	}
+	for _, ttl := range []time.Duration{-time.Minute, 59 * time.Second, 2160*time.Hour + time.Second} {
+		if err := v.SetSessionTTL(ttl); err == nil {
+			t.Errorf("accepted invalid session TTL %s", ttl)
+		}
+	}
+	checkExpiry(t, 2160*time.Hour)
+	if err := v.SetSessionTTL(0); err != nil {
+		t.Fatal(err)
+	}
+	checkExpiry(t, 12*time.Hour)
+}
 
 func TestRemoteCLIFlow(t *testing.T) {
 	if testing.Short() {

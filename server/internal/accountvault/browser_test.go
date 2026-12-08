@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -14,11 +15,69 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lidessen/keyref/proto/crypto"
 	"github.com/lidessen/keyref/proto/remote"
 	"github.com/lidessen/keyref/server/internal/store"
 )
+
+type oauthTestTransport func(*http.Request) (*http.Response, error)
+
+func (f oauthTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestBrowserSessionTTL(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	v, err := Open(ctx, st, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)), "fixture", "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ttl = 36 * time.Hour
+	if err := v.SetSessionTTL(ttl); err != nil {
+		t.Fatal(err)
+	}
+	const callback = "https://vault.example" + OAuthCallbackPath
+	if err := v.ConfigureBrowserOAuth("fixture-client-secret", callback); err != nil {
+		t.Fatal(err)
+	}
+	v.github.client = &http.Client{Transport: oauthTestTransport(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Path {
+		case "/login/oauth/access_token":
+			body = `{"access_token":"fixture-provider-token"}`
+		case "/user":
+			body = `{"id":42}`
+		default:
+			t.Fatalf("unexpected GitHub request path %q", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+
+	state := strings.Repeat("a", 43)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, callback+"?state="+state+"&code=fixture-code", nil)
+	req.TLS = &tls.ConnectionState{}
+	req.AddCookie(&http.Cookie{Name: v.oauthCookie(nil, "", 0), Value: state + "." + strings.Repeat("b", 43)})
+	recorder := httptest.NewRecorder()
+	v.Handler().ServeHTTP(recorder, req)
+	res := recorder.Result()
+	defer res.Body.Close()
+	for _, cookie := range res.Cookies() {
+		if cookie.Name == browserSession {
+			if want := int(ttl.Seconds()); cookie.MaxAge != want {
+				t.Fatalf("session cookie Max-Age = %d, want %d", cookie.MaxAge, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("OAuth callback did not set a session cookie (status %d)", res.StatusCode)
+}
 
 func TestBrowserAccountVault(t *testing.T) {
 	var challenge, callback string

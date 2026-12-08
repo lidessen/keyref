@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 const OAuthCallbackPath = "/v1/remote/oauth/callback"
@@ -133,6 +132,6 @@ func (v *Vault) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clear(session.VaultKey)
-	v.cookie(w, r, browserSession, session.Token, int((12 * time.Hour).Seconds()))
+	v.cookie(w, r, browserSession, session.Token, int(v.sessionTTL.Seconds()))
 	http.Redirect(w, r, browserPath, http.StatusSeeOther)
 }

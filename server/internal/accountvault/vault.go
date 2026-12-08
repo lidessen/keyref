@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -20,6 +21,8 @@ import (
 	"github.com/lidessen/keyref/server/internal/store"
 )
 
+const defaultSessionTTL = 12 * time.Hour
+
 type Vault struct {
 	store       *store.Store
 	wrappingKey []byte
@@ -27,6 +30,7 @@ type Vault struct {
 	allowed     map[int64]bool
 	vercel      bool
 	oauth       *browserOAuth
+	sessionTTL  time.Duration
 }
 
 func Open(ctx context.Context, st *store.Store, encodedKey, clientID, ids string) (*Vault, error) {
@@ -49,11 +53,24 @@ func Open(ctx context.Context, st *store.Store, encodedKey, clientID, ids string
 			return nil, errors.New("could not initialize remote vault storage")
 		}
 	}
-	vault := &Vault{store: st, wrappingKey: key, github: newGitHub(clientID), allowed: allowed}
+	vault := &Vault{store: st, wrappingKey: key, github: newGitHub(clientID), allowed: allowed, sessionTTL: defaultSessionTTL}
 	if err := vault.migrateCommandPolicy(ctx); err != nil {
 		return nil, errors.New("could not migrate account vault metadata")
 	}
 	return vault, nil
+}
+
+// SetSessionTTL configures newly issued sessions before serving requests.
+// A zero duration selects the default.
+func (v *Vault) SetSessionTTL(d time.Duration) error {
+	if d == 0 {
+		d = defaultSessionTTL
+	}
+	if d < time.Minute || d > 90*24*time.Hour {
+		return fmt.Errorf("session TTL %s must be between 1m and 2160h", d)
+	}
+	v.sessionTTL = d
+	return nil
 }
 
 // SetVercel enables secure cookies behind the trusted Vercel proxy.
@@ -179,7 +196,7 @@ func (v *Vault) issue(ctx context.Context, account int64) (remote.Session, error
 		if _, err := tx.ExecContext(ctx, "DELETE FROM account_sessions WHERE expires <= ?", now.UnixMilli()); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO account_sessions VALUES (?, ?, ?)", digest[:], account, now.Add(12*time.Hour).UnixMilli())
+		_, err = tx.ExecContext(ctx, "INSERT INTO account_sessions VALUES (?, ?, ?)", digest[:], account, now.Add(v.sessionTTL).UnixMilli())
 		return err
 	})
 	if err != nil {

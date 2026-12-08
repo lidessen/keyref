@@ -95,6 +95,10 @@ Set these environment variables together to enable it:
 | `KEYREF_REMOTE_GITHUB_IDS` | Comma-separated numeric GitHub user IDs allowed to sign in |
 | `KEYREF_REMOTE_WRAP_KEY` | Stable 32-byte random wrapping key encoded as standard base64, stored as a sensitive runtime environment variable |
 
+Optionally set `KEYREF_REMOTE_SESSION_TTL` to control the lifetime of new CLI
+and browser sessions. It defaults to `12h` and accepts Go durations from
+`1m` to `2160h` inclusive. A value of `0` selects the default.
+
 Use HTTPS for a remote host. A client on this service delegates key
 custody to the operator. The server wraps each account's vault key
 under the deployment wrapping key and returns that vault key on
