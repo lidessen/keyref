@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
 	"github.com/lidessen/keyref/lib/secret"
+	"github.com/lidessen/keyref/proto/remote"
 	"golang.org/x/term"
 )
 
@@ -469,6 +471,23 @@ func cmdDelete(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
+	if spec.Kind == source.KindRemote {
+		ref := rest[0]
+		if !local.ValidRef(ref) {
+			return fatalf(2, "invalid remote ref")
+		}
+		c, err := loadRemoteSource(p)
+		if err != nil {
+			return remoteSessionError(err)
+		}
+		defer clear(c.session.VaultKey)
+		id := remote.ItemID(c.session.VaultKey, ref)
+		if err := c.request(context.Background(), http.MethodDelete, "items/"+id, nil, nil); err != nil {
+			return remoteFail(err)
+		}
+		fmt.Printf("deleted %q from source %q\n", ref, spec.Name)
+		return 0
+	}
 	if spec.Kind != source.KindLocal {
 		return fatalf(2, "the paired vault is read-only for the CLI; delete items on iOS")
 	}
@@ -542,11 +561,8 @@ func runLocalGet(p config.Paths, spec source.Spec, ref, format string, reveal bo
 			}
 			return fatalf(1, "could not read %q: %v", ref, err)
 		}
-		// Deliberate, explicitly requested plaintext path. It exists
-		// for local sources only: the paired vault has no reveal at
-		// all (design.md §16). The confirmation runs on the controlling
-		// terminal, never on stdin/stdout, so piping the value still
-		// works and an agent without a terminal is refused (§17.4).
+		// Confirm on the controlling terminal so stdout can stay piped
+		// to the consumer (design.md §17.4).
 		if err := confirmReveal(ref); err != nil {
 			return fatalf(exitcode.PolicyRejection, "%v", err)
 		}

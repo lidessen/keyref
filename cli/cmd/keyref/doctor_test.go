@@ -13,8 +13,10 @@ import (
 	"testing"
 
 	"github.com/lidessen/keyref/cli/internal/config"
+	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/proto/remote"
 )
 
 func doctorFixture(t *testing.T) config.Paths {
@@ -260,5 +262,73 @@ func TestDoctorJSONAndExecDryRunCLI(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("CLI dry run spawned a child")
+	}
+}
+
+func TestDoctorRemoteSession(t *testing.T) {
+	dir := t.TempDir()
+	ringDir := filepath.Join(dir, "ring")
+	t.Setenv(config.EnvHome, dir)
+	t.Setenv(config.EnvServer, "")
+	t.Setenv("KEYREF_SOURCE", "local")
+	t.Setenv("KEYREF_KEYRING_DIR", ringDir)
+	p, err := readOnlyPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://keys.example.com"
+	if err := os.WriteFile(filepath.Join(dir, "server.conf"), []byte(origin+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("ab", 32)
+	key := bytes.Repeat([]byte{7}, 32)
+	session, err := json.Marshal(remote.Session{Token: token, VaultKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		session   []byte
+		available bool
+	}{
+		{"missing", nil, false},
+		{"invalid", []byte("{"), false},
+		{"valid", session, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.session != nil {
+				store, err := keyring.NewDirStore(ringDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Set("keyref-remote", origin+"|"+dir, string(tc.session)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report, err := inspectDoctor(p, "remote")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Source != "remote" || report.SourceReason != "--vault" || report.Directory != dir ||
+				report.Store != origin || report.StorePermissions != "remote" || report.Schema != "remote account vault" ||
+				report.KeySource != "KEYREF_KEYRING_DIR" || report.KeyAvailable == nil || *report.KeyAvailable != tc.available {
+				t.Fatalf("unexpected report for %s session", tc.name)
+			}
+			raw, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(raw, []byte(token)) || bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(key))) {
+				t.Fatal("doctor report contains session credentials")
+			}
+			if tc.session == nil {
+				if _, err := os.Stat(ringDir); !os.IsNotExist(err) {
+					t.Fatal("doctor created the missing keyring directory")
+				}
+			}
+			if _, err := os.Stat(p.CacheFile); !os.IsNotExist(err) {
+				t.Fatal("doctor created a local cache")
+			}
+		})
 	}
 }

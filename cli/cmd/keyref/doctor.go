@@ -44,7 +44,7 @@ func readOnlyPaths() (config.Paths, error) {
 		}
 		dir = filepath.Join(base, "keyref")
 	}
-	return config.Paths{Dir: dir, CacheFile: filepath.Join(dir, "cache.sqlite")}, nil
+	return config.Paths{Dir: dir, CacheFile: filepath.Join(dir, "cache.sqlite"), ServerFile: filepath.Join(dir, "server.conf")}, nil
 }
 
 func readOnlyDB(path string) (*sql.DB, error) {
@@ -197,6 +197,33 @@ func doctorKey(id string) (*bool, string) {
 	return &available, "keyring"
 }
 
+func doctorRemoteKey(p config.Paths) (*bool, string) {
+	available := false
+	keySource := "keyring"
+	dir := os.Getenv("KEYREF_KEYRING_DIR")
+	if dir != "" {
+		keySource = "KEYREF_KEYRING_DIR"
+	}
+	c, err := newRemoteClient(p)
+	if err != nil {
+		return &available, keySource
+	}
+	if dir == "" {
+		available = c.loadSession(p, keyring.OSKeyring{}) == nil
+		clear(c.session.VaultKey)
+		return &available, keySource
+	}
+	digest := sha256.Sum256([]byte(remoteKeyringService + "\x00" + c.keyringSlot(p)))
+	raw, err := os.ReadFile(filepath.Join(dir, hex.EncodeToString(digest[:])))
+	defer clear(raw)
+	if err == nil {
+		session, err := decodeRemoteSession(raw)
+		clear(session.VaultKey)
+		available = err == nil
+	}
+	return &available, keySource
+}
+
 func inspectDoctor(p config.Paths, override string) (doctorReport, error) {
 	var report doctorReport
 	spec, reason, err := doctorSource(p, override)
@@ -204,6 +231,20 @@ func inspectDoctor(p config.Paths, override string) (doctorReport, error) {
 		return report, err
 	}
 	report.Source, report.SourceReason = spec.Name, reason
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err == nil {
+		report.TTYAvailable = term.IsTerminal(int(tty.Fd()))
+		tty.Close()
+	}
+	if spec.Kind == source.KindRemote {
+		report.Directory = p.Dir
+		report.DirectoryPermissions = doctorMode(p.Dir, 0700, true)
+		report.Store = config.Origin(p)
+		report.StorePermissions = "remote"
+		report.Schema = "remote account vault"
+		report.KeyAvailable, report.KeySource = doctorRemoteKey(p)
+		return report, nil
+	}
 	report.Store = spec.Path
 	if spec.Kind == source.KindSync {
 		report.Store = p.CacheFile
@@ -211,11 +252,6 @@ func inspectDoctor(p config.Paths, override string) (doctorReport, error) {
 	report.Directory = filepath.Dir(report.Store)
 	report.DirectoryPermissions = doctorMode(report.Directory, 0700, true)
 	report.StorePermissions = doctorMode(report.Store, 0600, false)
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err == nil {
-		report.TTYAvailable = term.IsTerminal(int(tty.Fd()))
-		tty.Close()
-	}
 	var id string
 	report.Schema, id = doctorSchema(report.Store, spec.Kind)
 	report.KeySource = "not checked for sync source"

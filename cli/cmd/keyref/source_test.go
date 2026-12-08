@@ -247,9 +247,10 @@ func TestRemoteSourceCommandContract(t *testing.T) {
 				want string
 			}{
 				{"list", cmdList, nil, "sign in"},
-				{"get", cmdGet, []string{"example"}, "get is not supported for source \"remote\""},
+				{"get", cmdGet, []string{"example"}, "sign in"},
 				{"set", cmdSet, []string{"example"}, "sign in"},
-				{"exec", cmdExec, []string{"--", "true"}, "exec is not supported for source \"remote\""},
+				{"delete", cmdDelete, []string{"example"}, "sign in"},
+				{"exec", cmdExec, []string{"--", "true"}, "sign in"},
 				{"mcp", cmdMCP, nil, "mcp is not supported for source \"remote\""},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

@@ -202,10 +202,8 @@ func SelectedForDiscovery(p config.Paths, override string) (Spec, bool, error) {
 func (s Spec) CheckOperation(operation string) error {
 	if s.Kind == KindRemote {
 		switch operation {
-		case "list", "set":
+		case "list", "set", "get", "delete", "exec":
 			return nil
-		case "get", "exec":
-			return fmt.Errorf("%s is not supported for source %q; use keyref remote %s", operation, s.Name, operation)
 		case "mcp":
 			return fmt.Errorf("mcp is not supported for source %q", s.Name)
 		}
