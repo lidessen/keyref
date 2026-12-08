@@ -7,11 +7,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "meowcss": "0.3.0-alpha.2",
-    "meowjsx": "0.3.0-alpha.2",
-    "meowtail": "0.4.0-alpha.2"
+    "meowcss": "0.3.0-alpha.6",
+    "meowjsx": "0.3.0-alpha.7",
+    "meowtail": "0.4.0-alpha.17"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "typescript": "7.0.2"
   }
 }

@@ -1,9 +1,9 @@
 import { createRuntime, keyed } from "meowjsx";
 import { derived, mapSignal, signal } from "meowjsx/signal";
 import { createWebRenderer } from "meowjsx/web";
-import { Button, Input, createMeowUI } from "meowtail";
-import { standardTheme } from "meowtail/theme";
-import { createMeowUITheme } from "meowtail/web";
+import { Button, Input, createMeowtail } from "meowtail";
+import { defineMeowtailTheme } from "meowtail/theme";
+import { createMeowtailTheme } from "meowtail/web";
 
 interface Item {
   id: string;
@@ -254,7 +254,7 @@ function App() {
         <div className="login-copy">
           <h1>Open your vault.</h1>
           <p className="lead">Sign in with GitHub to manage the credentials you use with Keyref.</p>
-          <Button className="login-button" variant="primary" disabled={busy} onClick={login}>Continue with GitHub <Icon name="arrow-right" /></Button>
+          <Button className="login-button" variant="solid" tone="accent" disabled={busy} onClick={login}>Continue with GitHub <Icon name="arrow-right" /></Button>
         </div>
         <div className="login-art" aria-hidden="true">
           <img src="/vault/assets/login-illustration.webp" alt="" width="1000" height="1000" decoding="async" />
@@ -263,7 +263,7 @@ function App() {
       <section className="vault" hidden={loggedIn}>
         <div className="vault-heading">
           <h1>Credentials</h1>
-          <Button className="add-button" variant="primary" onClick={() => openEditor()}><Icon name="plus" />Add credential</Button>
+          <Button className="add-button" variant="solid" tone="accent" onClick={() => openEditor()}><Icon name="plus" />Add credential</Button>
         </div>
         <div className="vault-panel">
           <div className="toolbar">
@@ -334,7 +334,7 @@ function App() {
           <div className="alert error" role="alert" hidden={errorHidden}>{error}</div>
           <div className="dialog-actions">
             <Button type="button" variant="outline" disabled={busy} onClick={closeEditor}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={busy}>Save credential</Button>
+            <Button type="submit" variant="solid" tone="accent" disabled={busy}>Save credential</Button>
           </div>
         </form>
       </section>
@@ -346,12 +346,17 @@ function App() {
         <div className="alert error" role="alert" hidden={errorHidden}>{error}</div>
         <div className="dialog-actions">
           <Button id="cancel-delete" variant="outline" disabled={busy} onClick={closeConfirmation}>Cancel</Button>
-          <Button variant="danger" disabled={busy} onClick={remove}>Delete credential</Button>
+          <Button variant="solid" tone="danger" disabled={busy} onClick={remove}>Delete credential</Button>
         </div>
       </section>
     </div>
   </div>;
 }
 
-const runtime = createRuntime({ plugins: [createMeowUI({ components: [Button, Input] }), createMeowUITheme({ theme: standardTheme, page: false })] });
+const runtime = createRuntime({
+  plugins: [
+    createMeowtail(),
+    createMeowtailTheme({ theme: defineMeowtailTheme(), page: false, tailwind: false }),
+  ],
+});
 createWebRenderer(runtime).render(<App />, document.querySelector<HTMLElement>("#app")!);

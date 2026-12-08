@@ -6,7 +6,7 @@
 # The builder writes its own go.work with only ./proto and ./server so
 # the image does not depend on the CLI module.
 
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.2 AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS web
 WORKDIR /src/server/web
 COPY server/web/package.json server/web/bun.lock ./
 RUN bun install --frozen-lockfile

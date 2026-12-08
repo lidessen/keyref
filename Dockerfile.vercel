@@ -1,5 +1,5 @@
 # Build from the repository root so the proto module is in context.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.2 AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS web
 WORKDIR /src/server/web
 COPY server/web/package.json server/web/bun.lock ./
 RUN bun install --frozen-lockfile
