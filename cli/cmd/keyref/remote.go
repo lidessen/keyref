@@ -20,6 +20,8 @@ import (
 
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/keyring"
+	"github.com/lidessen/keyref/cli/internal/meta"
+	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exec"
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
@@ -104,25 +106,34 @@ func (c *remoteClient) loadSession(p config.Paths, ks keyring.SecretStore) error
 		return err
 	}
 	rawState := []byte(state)
-	err = json.Unmarshal(rawState, &c.session)
-	clear(rawState)
-	if err != nil || !validRemoteSession(c.session) {
-		clear(c.session.VaultKey)
-		return errRemoteSession
-	}
-	return nil
+	defer clear(rawState)
+	c.session, err = decodeRemoteSession(rawState)
+	return err
 }
 
 var errRemoteSession = errors.New("remote login state is invalid; sign in with keyref remote login")
 
+func decodeRemoteSession(raw []byte) (remote.Session, error) {
+	var session remote.Session
+	if err := json.Unmarshal(raw, &session); err != nil || !validRemoteSession(session) {
+		clear(session.VaultKey)
+		return remote.Session{}, errRemoteSession
+	}
+	return session, nil
+}
+
 func remoteSessionError(err error) int {
+	return remoteSessionErrorTo(os.Stderr, err)
+}
+
+func remoteSessionErrorTo(w io.Writer, err error) int {
 	switch {
 	case errors.Is(err, keyring.ErrNotFound):
-		return fatalf(exitcode.SessionLocked, "sign in with keyref remote login")
+		return fatalfTo(w, exitcode.SessionLocked, "sign in with keyref remote login")
 	case errors.Is(err, errRemoteSession):
-		return fatalf(exitcode.SessionLocked, "%v", err)
+		return fatalfTo(w, exitcode.SessionLocked, "%v", err)
 	default:
-		return fatalf(1, "could not access remote login in keyring")
+		return fatalfTo(w, 1, "could not access remote login in keyring")
 	}
 }
 
@@ -184,26 +195,26 @@ func cmdRemote(args []string) int {
 			fmt.Printf("%s\t%s\n", meta.Ref, meta.Mask)
 		}
 		return 0
-	case "get", "delete":
+	case "get":
+		fs := flag.NewFlagSet("remote get", flag.ContinueOnError)
+		reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation")
+		prepareHelp(fs, args)
+		rest, err := parseArgs(fs, args)
+		if err != nil {
+			return parseExit(err)
+		}
+		if len(rest) != 1 || !local.ValidRef(rest[0]) {
+			return fatalf(2, "usage: keyref remote get [--reveal] REF")
+		}
+		return c.get(ctx, rest[0], "", *reveal)
+	case "delete":
 		if len(args) != 1 || !local.ValidRef(args[0]) {
 			return fatalf(2, "expected one valid ref")
 		}
 		id := remote.ItemID(c.session.VaultKey, args[0])
-		if cmd == "delete" {
-			if err := c.request(ctx, http.MethodDelete, "items/"+id, nil, nil); err != nil {
-				return remoteFail(err)
-			}
-			return 0
-		}
-		item, err := c.item(ctx, args[0], true)
-		if err != nil {
+		if err := c.request(ctx, http.MethodDelete, "items/"+id, nil, nil); err != nil {
 			return remoteFail(err)
 		}
-		meta, err := c.metadata(item)
-		if err != nil {
-			return remoteFail(err)
-		}
-		fmt.Printf("%s\t%s\n", meta.Ref, meta.Mask)
 		return 0
 	case "set":
 		return c.set(ctx, args)
@@ -291,16 +302,20 @@ func (c *remoteClient) login(ctx context.Context, ks keyring.SecretStore, slot s
 }
 
 func remoteFail(err error) int {
+	return remoteFailTo(os.Stderr, err)
+}
+
+func remoteFailTo(w io.Writer, err error) int {
 	var apiErr *remoteError
 	if errors.As(err, &apiErr) {
 		switch apiErr.status {
 		case 401:
-			return fatalf(exitcode.SessionLocked, "sign in with keyref remote login")
+			return fatalfTo(w, exitcode.SessionLocked, "sign in with keyref remote login")
 		case 404:
-			return fatalf(exitcode.UnknownRef, "remote entry not found or remote vault unavailable")
+			return fatalfTo(w, exitcode.UnknownRef, "remote entry not found or remote vault unavailable")
 		}
 	}
-	return fatalf(1, "%v", err)
+	return fatalfTo(w, 1, "%v", err)
 }
 
 func (c *remoteClient) metadata(item remote.Item) (remote.Metadata, error) {
@@ -308,6 +323,7 @@ func (c *remoteClient) metadata(item remote.Item) (remote.Metadata, error) {
 	defer clear(key)
 	var m remote.Metadata
 	raw, err := crypto.OpenBlob(key, remote.ItemAAD(item.ID, "meta"), item.Metadata)
+	defer clear(raw)
 	if err != nil || json.Unmarshal(raw, &m) != nil || !local.ValidRef(m.Ref) ||
 		remote.ItemID(c.session.VaultKey, m.Ref) != item.ID {
 		return m, errors.New("could not authenticate remote entry")
@@ -327,6 +343,62 @@ func (c *remoteClient) item(ctx context.Context, ref string, metaOnly bool) (rem
 		err = errors.New("remote entry did not match request")
 	}
 	return i, err
+}
+
+func runRemoteGet(p config.Paths, ref, format string, reveal bool) int {
+	if !local.ValidRef(ref) {
+		return fatalf(2, "invalid remote ref")
+	}
+	c, err := loadRemoteSource(p)
+	if err != nil {
+		return remoteSessionError(err)
+	}
+	defer clear(c.session.VaultKey)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return c.get(ctx, ref, format, reveal)
+}
+
+// An empty format preserves the tab-separated output of keyref remote get.
+func (c *remoteClient) get(ctx context.Context, ref, format string, reveal bool) int {
+	if reveal {
+		if err := confirmReveal(ref); err != nil {
+			return fatalf(exitcode.PolicyRejection, "%v", err)
+		}
+	}
+	item, err := c.item(ctx, ref, !reveal)
+	if err != nil {
+		return remoteFail(err)
+	}
+	m, err := c.metadata(item)
+	if err != nil {
+		return remoteFail(err)
+	}
+	if reveal {
+		raw, err := c.openValue(item)
+		defer clear(raw)
+		if err != nil {
+			return fatalf(exitcode.UnwrapFailed, "could not decrypt remote value")
+		}
+		if _, err := os.Stdout.Write(raw); err != nil {
+			return fatalf(1, "could not write remote value: %v", err)
+		}
+		return 0
+	}
+	if format == "" {
+		fmt.Printf("%s\t%s\n", m.Ref, m.Mask)
+		return 0
+	}
+	return printEntry(&meta.Entry{
+		Ref: m.Ref, Name: m.Ref, Type: "remote", Source: source.RemoteName,
+		Masked: m.Mask, Description: m.Description, Sensitivity: "standard", Injectable: true,
+	}, format)
+}
+
+func (c *remoteClient) openValue(item remote.Item) ([]byte, error) {
+	key := remote.CipherKey(c.session.VaultKey)
+	defer clear(key)
+	return crypto.OpenBlob(key, remote.ItemAAD(item.ID, "value"), item.Value)
 }
 
 func (c *remoteClient) set(ctx context.Context, args []string) int {
@@ -378,22 +450,51 @@ func (c *remoteClient) execute(ctx context.Context, args []string) int {
 	if fs.NArg() == 0 || len(envs) == 0 {
 		return fatalf(2, "usage: keyref remote exec --env NAME=REF -- COMMAND")
 	}
-	req := exec.Request{EnvRefs: envs, Argv: fs.Args(), Refs: make(map[string]*exec.ResolvedRef), Stdout: os.Stdout, Stderr: os.Stderr, ParentEnv: os.Environ()}
+	return c.runExec(ctx, execOptions{
+		EnvRefs: envs, Argv: fs.Args(), Stdout: os.Stdout, Stderr: os.Stderr,
+	})
+}
+
+func runRemoteExec(p config.Paths, opts execOptions) int {
+	if opts.LoginRef != "" || len(opts.Replies) > 0 {
+		return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "--stdin-login and --reply are unsupported by the remote source")
+	}
+	c, err := loadRemoteSource(p)
+	if err != nil {
+		return remoteSessionErrorTo(opts.Stderr, err)
+	}
+	defer clear(c.session.VaultKey)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return c.runExec(ctx, opts)
+}
+
+func (c *remoteClient) runExec(ctx context.Context, opts execOptions) int {
+	req := exec.Request{
+		DryRun: opts.DryRun, EnvRefs: opts.EnvRefs, PassNames: opts.PassNames,
+		StdinRef: opts.StdinRef, FdRefs: opts.FdRefs, FdTemplate: opts.FdTemplate, FdRaw: opts.FdRaw,
+		AllowArgv: opts.AllowArgv, Pty: opts.Pty, Argv: opts.Argv,
+		Refs: map[string]*exec.ResolvedRef{}, ParentEnv: os.Environ(),
+		Stdout: opts.Stdout, Stderr: opts.Stderr, Stdin: opts.Stdin,
+	}
 	items := map[string]remote.Item{}
 	confirmRefs := exec.CollectRefs(&req)
 	for _, ref := range confirmRefs {
 		if !local.ValidRef(ref) {
-			return fatalf(2, "invalid remote ref")
+			return fatalfTo(opts.Stderr, 2, "invalid remote ref")
 		}
-		item, err := c.item(ctx, ref, false)
+		item, err := c.item(ctx, ref, opts.DryRun)
 		if err != nil {
-			return remoteFail(err)
+			return remoteFailTo(opts.Stderr, err)
 		}
 		if _, err := c.metadata(item); err != nil {
-			return remoteFail(err)
+			return remoteFailTo(opts.Stderr, err)
 		}
 		items[ref] = item
 		req.Refs[ref] = &exec.ResolvedRef{Ref: ref, Injectable: true}
+	}
+	if opts.DryRun {
+		return exec.Run(&req)
 	}
 	var confirmErr error
 	if len(confirmRefs) > 0 {
@@ -406,14 +507,12 @@ func (c *remoteClient) execute(ctx context.Context, args []string) int {
 			fmt.Fprintln(req.Stderr, "keyref:", confirmErr)
 			return nil, exitcode.PolicyRejection, "remote-confirmation"
 		}
-		i := items[ref]
-		key := remote.CipherKey(c.session.VaultKey)
-		defer clear(key)
-		raw, err := crypto.OpenBlob(key, remote.ItemAAD(i.ID, "value"), i.Value)
+		raw, err := c.openValue(items[ref])
+		defer clear(raw)
 		if err != nil {
+			fmt.Fprintln(req.Stderr, "keyref: could not decrypt remote value")
 			return nil, exitcode.UnwrapFailed, "unwrap_failed"
 		}
-		defer clear(raw)
 		p, err := secret.NewPlaintextFromBytes(raw)
 		if err != nil {
 			return nil, exitcode.UnwrapFailed, "unwrap_failed"

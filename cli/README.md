@@ -4,7 +4,7 @@ The command line for AI agents. The binary is called `keyref`.
 
 A **source** is a place where Keyref stores credentials. The CLI supports offline local vaults, a GitHub account vault, and the frozen paired owner vault.
 
-On the paired vault the stdout never contains secret plaintext. A local source has one explicit exception: `keyref get --reveal`, which a person has to ask for by name and confirm on the controlling terminal.
+On the paired vault the stdout never contains secret plaintext. `keyref get --reveal` supports local and remote sources and requires confirmation on the controlling terminal.
 
 See the "reference syntax", "exec" and "CLI" sections of [docs/design.md](../docs/design.md) for the design, and [docs/protocol.md](../docs/protocol.md) for the wire format.
 
@@ -15,9 +15,10 @@ Commands (design §12.2 and §17, implemented):
 | `keyref init` | Create the local vault; the master key goes to the OS keyring |
 | `keyref set <ref>` | Store a secret read from stdin (`--raw` keeps every byte) in the selected writable vault |
 | `keyref import-env --file PATH --map NAME=REF` | Import explicitly selected assignments into a local vault |
-| `keyref get <ref>` | Masked metadata as text or JSON. The local-only `--reveal` mode requires terminal confirmation and writes raw bytes |
+| `keyref get <ref>` | Masked metadata as text or JSON. The `--reveal` mode for local and remote vaults requires terminal confirmation and writes raw bytes |
 | `keyref rename <old-ref> <new-ref> [--vault NAME]` | Change an entry's ref within one local vault |
-| `keyref delete <ref>` | Delete an entry (local sources) |
+| `keyref delete <ref>` | Delete an entry from a local or remote vault |
+| `keyref doctor [--vault NAME]` | Diagnose the selected vault without changing it |
 | `keyref list` | Names, refs, masks and source names across configured vaults |
 | `keyref exec -- ...` | Inject secrets into a child process, redact stdout/stderr; supports `--env`, `--stdin`, `--stdin-login`, `--fd`, `--pty`/`--reply` |
 | `keyref source list\|default\|add\|remove` | Show or configure the sources |
@@ -64,7 +65,7 @@ keyref delete new-ref
 
 The master key is 32 random bytes. `keyref init` generates one and stores it in the OS keyring (macOS Keychain, Linux Secret Service); `KEYREF_LOCAL_MASTER` overrides it for headless use, carrying the same key as the standard base64 encoding of 32 bytes. An environment-provided key is used as-is and never copied into the keyring. Losing the key means losing the vault — keyref cannot recover or regenerate it.
 
-`set` reads 1 byte to 1 MiB from stdin. By default exactly one trailing newline (`\n` or `\r\n`) is stripped, so `echo "$TOKEN" | keyref set tok` stores the token itself; `--raw` keeps every byte. When stdin is a terminal the value is read as one line without echo. The value never appears in the command arguments or in any output, and the result says `created "tok"` or `replaced "tok"`. A value shorter than 8 bytes gets a warning on stderr because redaction is less reliable for short values. A ref follows design §6.1 — one lowercase letter, or 2–64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit — and `set` refuses anything else. `--description`, repeatable `--allow-host`, repeatable `--expect-command`, and `--allow-argv` write the entry meta; a replacement rewrites the whole meta, so a caller that does not know the value cannot keep or widen the old policy. `get` prints the mask sealed at write time (a known §6.1 prefix plus the last four characters when the value is long enough, otherwise `***`). `--reveal` is the one deliberate plaintext path: it writes the raw secret bytes to stdout and nothing else, it exists for local sources only, and the paired vault rejects it. It asks for confirmation on the controlling terminal (`/dev/tty`, answering `y` or `yes`), never on stdin/stdout, so `keyref get tok --reveal | pbcopy` still works; without a controlling terminal it refuses with exit 10. There is no flag or environment variable that skips the confirmation.
+`set` reads 1 byte to 1 MiB from stdin. By default exactly one trailing newline (`\n` or `\r\n`) is stripped, so `echo "$TOKEN" | keyref set tok` stores the token itself; `--raw` keeps every byte. When stdin is a terminal the value is read as one line without echo. The value never appears in the command arguments or in any output, and the result says `created "tok"` or `replaced "tok"`. A value shorter than 8 bytes gets a warning on stderr because redaction is less reliable for short values. A ref follows design §6.1 — one lowercase letter, or 2–64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit — and `set` refuses anything else. `--description`, repeatable `--allow-host`, repeatable `--expect-command`, and `--allow-argv` write the entry meta; a replacement rewrites the whole meta, so a caller that does not know the value cannot keep or widen the old policy. `get` prints the mask sealed at write time (a known §6.1 prefix plus the last four characters when the value is long enough, otherwise `***`). `--reveal` writes only the raw secret bytes to stdout and is available for local and remote sources. It asks for confirmation on the controlling terminal (`/dev/tty`, answering `y` or `yes`), never on stdin/stdout, so `keyref get tok --reveal | pbcopy` still works; without a controlling terminal it refuses with exit 10. There is no flag or environment variable that skips the confirmation.
 
 A local vault stores each row id as an HMAC of the ref, but the ref itself, mask, size, description and policy live in a separately encrypted meta blob; `list` and `get` decrypt only that meta, never the secret. Without the master key the file reveals neither refs nor values. Vaults created before encrypted meta keep working: `get <ref>` returns a conservative `***` mask without decrypting or writing the row. Legacy rows remain absent from `list` until an authorized `exec` reads the secret and backfills its actual mask and size, or `set` replaces the row. The library marks unknown metadata as `Incomplete`; a lost original write time remains zero. Schema migration and backfill are safe across concurrent opens, replacements and deletions.
 
@@ -173,15 +174,28 @@ origin and run the GitHub device authorization flow:
 keyref server set https://keys.example.com
 keyref remote login
 keyref set example-token --vault remote < /path/to/token
-keyref remote get example-token
-keyref list
-keyref remote delete example-token
+keyref get example-token --vault remote --format json
+keyref get example-token --vault remote --reveal
+keyref exec --vault remote --dry-run --env TOKEN=example-token -- my-client
+keyref exec --vault remote --env TOKEN=example-token -- my-client
+keyref doctor --vault remote
+keyref delete example-token --vault remote
 keyref remote logout
 ```
 
-Omit `--vault remote` when the account vault is the only writable source.
-`remote get` and `list` display masks. For command injection,
-use `keyref remote exec --env NAME=REF -- COMMAND ...`. Confirm each invocation from the controlling terminal. Keyref refuses remote injection without that confirmation. Upgrade older clients before using remote injection on a migrated server.
+Use `keyref source default remote` to select the account vault by default for
+`get`, `delete`, `exec`, and `doctor`. Masked `get` supports text and JSON.
+`--reveal` writes raw bytes after confirmation on the controlling terminal.
+`exec` checks command policy and requires terminal confirmation before
+injecting credentials. `exec --dry-run` checks metadata and policy without
+a prompt or a child process. `doctor` reports the configured origin and
+whether a session is available in the keyring without contacting the server.
+
+`keyref remote get REF` still prints a tab-separated ref and mask, and
+accepts `--reveal`. `keyref remote exec --env NAME=REF -- COMMAND` remains
+available. Upgrade older clients before using remote injection on a migrated
+server.
+
 The server operator holds the account vault's wrapping key and can
 decrypt stored entries. The CLI keeps its session and vault key in the
 OS keyring, scoped to the server origin and Keyref data directory.

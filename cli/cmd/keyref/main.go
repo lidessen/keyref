@@ -156,10 +156,10 @@ commands:
   import-env              import selected variables into a local vault
   get <ref> [--format text|json | --reveal]
                           show masked metadata; --reveal writes raw bytes
-                          after terminal confirmation (local sources only)
+                          after terminal confirmation (local and remote sources)
   rename <old-ref> <new-ref> [--vault NAME]
                           rename a local entry without overwriting another
-  delete <ref>            delete an entry from a local source
+  delete <ref>            delete an entry from a local or remote source
   list [--type TYPE] [--url HOST] [--format json]  list entries across configured vaults
   exec [flags] -- <argv>  run a command with injected secrets
   doctor [--json]         diagnose the selected vault without changing it
@@ -527,7 +527,7 @@ func printEntry(e *meta.Entry, format string) int {
 func cmdGet(args []string) int {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
 	format := fs.String("format", "text", "masked metadata as text or json")
-	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local only; incompatible with --format json)")
+	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local and remote; incompatible with --format json)")
 	sourceName := fs.String("vault", "", "vault to operate on")
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
@@ -554,6 +554,9 @@ func cmdGet(args []string) int {
 	}
 	if spec.Kind == source.KindLocal {
 		return runLocalGet(p, spec, ref, *format, *reveal)
+	}
+	if spec.Kind == source.KindRemote {
+		return runRemoteGet(p, ref, *format, *reveal)
 	}
 	if *reveal {
 		return fatalf(2, "--reveal is not available on the paired vault: the CLI never prints a synced secret")
@@ -922,6 +925,9 @@ func runExecCore(opts execOptions) int {
 	}
 	if spec.Kind == source.KindLocal {
 		return runLocalExec(p, opts, spec)
+	}
+	if spec.Kind == source.KindRemote {
+		return runRemoteExec(p, opts)
 	}
 	// The paired vault needs its cache; an unpaired installation gets
 	// "not paired", and exec never creates the file on its own (issue
