@@ -167,7 +167,7 @@ commands:
   doctor [--json]         diagnose the selected vault without changing it
   source <list|default|add|remove>
                           show or configure credential sources
-  remote <login|logout|list|get|set|delete|exec>
+  remote <login|logout|status|list|get|set|delete|exec>
                           use a GitHub-authenticated remote vault
   push [--all] [--from NAME] [--overwrite] [--dry-run] [REF...]
                           copy entries from a local vault to the remote vault
@@ -178,7 +178,8 @@ commands:
                             --kind decider pairs an auto-approval delegate
   session                 establish or refresh the server session
   sync                    pull authorized ciphertext changes
-  status                  pairing, session and grant expiry status
+  status [--vault NAME] [--all]
+                          report vault and session status
   lock | unlock           block or restore key unwrapping
   mcp                     serve list/get/exec over stdio as MCP JSON-RPC
   decider run             auto-approve SMS consumptions inside the owner's
@@ -611,10 +612,24 @@ func truncate(s string, n int) string {
 
 func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	vault := fs.String("vault", "", "vault to inspect")
 	all := fs.Bool("all", false, "report every configured source")
 	prepareHelp(fs, args)
-	if _, err := parseArgs(fs, args); err != nil {
+	rest, err := parseArgs(fs, args)
+	if err != nil {
 		return parseExit(err)
+	}
+	if len(rest) != 0 {
+		return fatalf(2, "usage: keyref status [--vault NAME] [--all]")
+	}
+	var hasVault bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "vault" {
+			hasVault = true
+		}
+	})
+	if *all && hasVault {
+		return fatalf(2, "--all cannot be combined with --vault")
 	}
 	p := mustPaths()
 	var specs []source.Spec
@@ -625,7 +640,7 @@ func cmdStatus(args []string) int {
 		}
 		specs = cfg.Specs()
 	} else {
-		spec, err := resolveSource(p, "")
+		spec, err := resolveSource(p, *vault)
 		if err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -648,10 +663,14 @@ func cmdStatus(args []string) int {
 // cache.sqlite on a local-only installation.
 func statusSource(p config.Paths, spec source.Spec) int {
 	fmt.Printf("source: %s (%s)\n", spec.Name, spec.Kind)
-	if spec.Kind == source.KindLocal {
+	switch spec.Kind {
+	case source.KindLocal:
 		return statusLocal(p, spec)
+	case source.KindRemote:
+		return statusRemote(p)
+	default:
+		return statusSync(p)
 	}
-	return statusSync(p)
 }
 
 // statusLocal reports the vault file, where the master key comes from,

@@ -26,7 +26,7 @@ Commands (design §12.2 and §17, implemented):
 | `keyref source list\|default\|add\|remove` | Show or configure the sources |
 | `keyref pair` | Generate a device key, show a QR code in the terminal, pair with the owner vault (owner app deferred; path frozen) |
 | `keyref session` | Establish or renew a server session (challenge for a token, protocol §6.7) |
-| `keyref status` | Report the selected source (`--all` for every configured one): for `local`, whether the vault file exists, where the master key comes from (OS keyring or `KEYREF_LOCAL_MASTER`) and the lock flag; for `sync`, the server, pairing, session and remaining grant lifetime |
+| `keyref status [--vault NAME] [--all]` | Report the selected vault, or use `--all` to report every configured vault. Local status shows the vault file, key source, and lock flag. Sync status shows pairing, session, and grant lifetime. Remote status shows the origin and session state. |
 | `keyref lock` / `keyref unlock` | Set or clear the lock flag (`<data dir>/locked`); while set, no unwrap path runs |
 | `keyref update [--check]` | Check for or install the latest stable CLI release from GitHub, using its SHA-256 manifest |
 | `keyref --version` | Print the CLI version; the MCP `serverInfo.version` is the same value |
@@ -173,8 +173,8 @@ On a server with the account vault enabled, point the CLI at its HTTPS
 origin and run the GitHub device authorization flow:
 
 ```sh
-keyref server set https://keys.example.com
-keyref remote login
+keyref remote login https://keys.example.com --default
+keyref remote status
 keyref set example-token --vault remote < /path/to/token
 keyref get example-token --vault remote --format json
 keyref get example-token --vault remote --reveal
@@ -185,8 +185,19 @@ keyref delete example-token --vault remote
 keyref remote logout
 ```
 
-Use `keyref source default remote` to select the account vault by default for
-`get`, `delete`, `exec`, and `doctor`. Masked `get` supports text and JSON.
+`keyref remote login [ORIGIN] [--default] [--open] [--force]` saves the
+optional server origin. The `KEYREF_SERVER` environment variable takes
+precedence over the saved origin. Login reuses an active session by default.
+Use `--force` to start a new GitHub device authorization. During authorization,
+Keyref prints the one-time code and attempts to copy it to the clipboard.
+Use `--open` to also open the verification page in your browser.
+
+Use `--default` at login or run `keyref source default remote` to select the
+account vault by default. Both `keyref remote status` and
+`keyref status --vault remote` show the origin and check the session with the
+server. Use `keyref status --all` to include all configured vaults.
+
+Masked `get` supports text and JSON.
 `--reveal` writes raw bytes after confirmation on the controlling terminal.
 `exec` checks command policy and requires terminal confirmation before
 injecting credentials. `exec --dry-run` checks metadata and policy without

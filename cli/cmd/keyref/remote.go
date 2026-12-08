@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	osexec "os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -85,15 +88,26 @@ func (c *remoteClient) request(ctx context.Context, method, path string, in, out
 }
 
 func newRemoteClient(p config.Paths) (*remoteClient, error) {
-	u, err := url.Parse(config.Origin(p))
+	return remoteClientForOrigin(config.Origin(p))
+}
+
+func remoteClientForOrigin(origin string) (*remoteClient, error) {
+	normalized, err := normalizeRemoteOrigin(origin)
+	if err != nil {
+		return nil, err
+	}
+	return &remoteClient{origin: normalized, http: &http.Client{
+		Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+func normalizeRemoteOrigin(origin string) (string, error) {
+	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) {
-		return nil, errors.New("configure an HTTPS server origin with keyref server set")
+		return "", errors.New("configure an HTTPS server origin with keyref server set")
 	}
-	c := &remoteClient{origin: u.Scheme + "://" + strings.ToLower(u.Host), http: &http.Client{
-		Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
-	return c, nil
+	return u.Scheme + "://" + strings.ToLower(u.Host), nil
 }
 
 func (c *remoteClient) keyringSlot(p config.Paths) string {
@@ -139,7 +153,21 @@ func remoteSessionErrorTo(w io.Writer, err error) int {
 
 func cmdRemote(args []string) int {
 	if len(args) == 0 {
-		return fatalf(2, "usage: keyref remote <login|logout|list|get|set|delete|exec>")
+		return fatalf(2, "usage: keyref remote <login|logout|status|list|get|set|delete|exec>")
+	}
+	cmd, args := args[0], args[1:]
+	switch cmd {
+	case "login":
+		return cmdRemoteLogin(args)
+	case "status":
+		if len(args) != 0 {
+			return fatalf(2, "usage: keyref remote status")
+		}
+		p, err := readOnlyPaths()
+		if err != nil {
+			return fatalf(1, "could not resolve keyref configuration")
+		}
+		return statusSource(p, source.Spec{Name: source.RemoteName, Kind: source.KindRemote})
 	}
 	p, err := config.Resolve()
 	if err != nil {
@@ -153,17 +181,6 @@ func cmdRemote(args []string) int {
 	defer stop()
 	ks := secretStore()
 	slot := c.keyringSlot(p)
-	cmd, args := args[0], args[1:]
-	if cmd == "login" {
-		if len(args) != 0 {
-			return fatalf(2, "usage: keyref remote login")
-		}
-		if err := c.login(ctx, ks, slot); err != nil {
-			return fatalf(1, "%v", err)
-		}
-		fmt.Println("Signed in to remote vault.")
-		return 0
-	}
 	if err := c.loadSession(p, ks); err != nil {
 		return remoteSessionError(err)
 	}
@@ -174,8 +191,7 @@ func cmdRemote(args []string) int {
 			return fatalf(2, "usage: keyref remote logout")
 		}
 		err := c.request(ctx, http.MethodDelete, "session", nil, nil)
-		var apiErr *remoteError
-		if err != nil && !(errors.As(err, &apiErr) && apiErr.status == 401) {
+		if err != nil && !remoteSessionExpired(err) {
 			return remoteFail(err)
 		}
 		if err := ks.Delete(remoteKeyringService, slot); err != nil && !errors.Is(err, keyring.ErrNotFound) {
@@ -225,6 +241,131 @@ func cmdRemote(args []string) int {
 	}
 }
 
+func cmdRemoteLogin(args []string) int {
+	fs := flag.NewFlagSet("remote login", flag.ContinueOnError)
+	const usage = "usage: keyref remote login [ORIGIN] [--default] [--open] [--force]"
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	makeDefault := fs.Bool("default", false, "select remote as the default vault after signing in")
+	openBrowser := fs.Bool("open", false, "open the GitHub device verification page")
+	force := fs.Bool("force", false, "start a new sign-in even if the current session is active")
+	prepareHelp(fs, args)
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseExit(err)
+	}
+	if len(rest) > 1 {
+		return fatalf(2, "%s", usage)
+	}
+	p := mustPaths()
+	if len(rest) == 1 {
+		if _, err := normalizeRemoteOrigin(rest[0]); err != nil {
+			return fatalf(2, "%v", err)
+		}
+		if err := config.SetOrigin(p, rest[0]); err != nil {
+			return fatalf(2, "%v", err)
+		}
+	}
+	c, err := newRemoteClient(p)
+	if err != nil {
+		return fatalf(2, "%v", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	ks := secretStore()
+	if !*force {
+		err := c.loadSession(p, ks)
+		switch {
+		case err == nil:
+			defer clear(c.session.VaultKey)
+			info, err := c.sessionInfo(ctx)
+			if err == nil {
+				setRemoteDefault(p, *makeDefault)
+				fmt.Printf("Already signed in to %s (expires %s).\n", c.origin, time.UnixMilli(info.ExpiresAt).UTC().Format(time.RFC3339))
+				return 0
+			}
+			if !remoteSessionExpired(err) {
+				return fatalf(1, "%v", err)
+			}
+		case !errors.Is(err, keyring.ErrNotFound) && !errors.Is(err, errRemoteSession):
+			return remoteSessionError(err)
+		}
+		clear(c.session.VaultKey)
+		c.session = remote.Session{}
+	}
+	if err := c.login(ctx, ks, c.keyringSlot(p), *openBrowser); err != nil {
+		return fatalf(1, "%v", err)
+	}
+	setRemoteDefault(p, *makeDefault)
+	fmt.Printf("Signed in to %s.\n", c.origin)
+	return 0
+}
+
+func setRemoteDefault(p config.Paths, requested bool) {
+	if requested {
+		if err := source.SetDefault(p, source.RemoteName); err != nil {
+			fmt.Fprintf(os.Stderr, "keyref: warning: could not set remote as the default vault: %v\n", err)
+		}
+	}
+}
+
+func (c *remoteClient) sessionInfo(ctx context.Context) (remote.SessionInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var info remote.SessionInfo
+	err := c.request(ctx, http.MethodGet, "session", nil, &info)
+	return info, err
+}
+
+func remoteSessionExpired(err error) bool {
+	var apiErr *remoteError
+	return errors.As(err, &apiErr) && apiErr.status == http.StatusUnauthorized
+}
+
+func statusRemote(p config.Paths) int {
+	origin := config.Origin(p)
+	c, err := remoteClientForOrigin(origin)
+	if err != nil {
+		// Malformed configuration may contain embedded credentials.
+		if strings.ContainsAny(origin, "@?#\r\n") {
+			origin = "(redacted)"
+		}
+		fmt.Printf("origin: %s (invalid)\n", origin)
+		return 1
+	}
+	fmt.Printf("origin: %s\n", origin)
+	if dir := os.Getenv("KEYREF_KEYRING_DIR"); dir != "" {
+		// Like doctorRemoteKey, read the entry directly to avoid creating or chmodding the directory.
+		digest := sha256.Sum256([]byte(remoteKeyringService + "\x00" + c.keyringSlot(p)))
+		var raw []byte
+		raw, err = os.ReadFile(filepath.Join(dir, hex.EncodeToString(digest[:])))
+		defer clear(raw)
+		if err == nil {
+			c.session, err = decodeRemoteSession(raw)
+		}
+	} else {
+		err = c.loadSession(p, keyring.OSKeyring{})
+	}
+	if err != nil {
+		fmt.Println("session: not signed in (run keyref remote login)")
+		return 0
+	}
+	defer clear(c.session.VaultKey)
+	info, err := c.sessionInfo(context.Background())
+	switch {
+	case err == nil:
+		exp := time.UnixMilli(info.ExpiresAt).UTC()
+		fmt.Printf("session: active (expires %s, %s remaining)\n", exp.Format(time.RFC3339), time.Until(exp).Round(time.Second))
+	case remoteSessionExpired(err):
+		fmt.Println("session: expired (run keyref remote login)")
+	default:
+		fmt.Printf("session: unreachable (%v)\n", err)
+	}
+	return 0
+}
+
 func (c *remoteClient) listMetadata(ctx context.Context) ([]remote.Metadata, error) {
 	var items []remote.Item
 	if err := c.request(ctx, http.MethodGet, "items", nil, &items); err != nil {
@@ -247,7 +388,7 @@ func validRemoteSession(s remote.Session) bool {
 	return err == nil && len(decoded) == 32 && len(s.VaultKey) == 32
 }
 
-func (c *remoteClient) login(ctx context.Context, ks keyring.SecretStore, slot string) error {
+func (c *remoteClient) login(ctx context.Context, ks keyring.SecretStore, slot string, openBrowser bool) error {
 	var d remote.Device
 	if err := c.request(ctx, http.MethodPost, "login/device", nil, &d); err != nil {
 		return err
@@ -257,9 +398,16 @@ func (c *remoteClient) login(ctx context.Context, ks keyring.SecretStore, slot s
 		d.ExpiresIn < 1 || d.ExpiresIn > 1800 || d.Interval < 1 || d.Interval > 60 {
 		return errors.New("invalid GitHub authorization instructions")
 	}
-	fmt.Fprintf(os.Stderr, "Open %s and enter code %s.\n", d.VerificationURI, d.UserCode)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.ExpiresIn)*time.Second)
 	defer cancel()
+	if copyRemoteUserCode(ctx, d.UserCode) {
+		fmt.Fprintf(os.Stderr, "Open %s and enter code %s (copied to clipboard).\n", d.VerificationURI, d.UserCode)
+	} else {
+		fmt.Fprintf(os.Stderr, "Open %s and enter code %s.\n", d.VerificationURI, d.UserCode)
+	}
+	if openBrowser {
+		openRemoteVerification(d.VerificationURI)
+	}
 	interval := time.Duration(d.Interval) * time.Second
 	for {
 		select {
@@ -298,6 +446,46 @@ func (c *remoteClient) login(ctx context.Context, ks keyring.SecretStore, slot s
 		default:
 			return err
 		}
+	}
+}
+
+func copyRemoteUserCode(ctx context.Context, code string) bool {
+	if code == "" {
+		return false
+	}
+	var commands [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		commands = [][]string{{"pbcopy"}}
+	case "linux":
+		commands = [][]string{{"wl-copy"}, {"xclip", "-selection", "clipboard"}, {"xsel", "--clipboard", "--input"}}
+	}
+	for _, argv := range commands {
+		copyCtx, cancel := context.WithTimeout(ctx, time.Second)
+		cmd := osexec.CommandContext(copyCtx, argv[0], argv[1:]...)
+		cmd.Stdin = strings.NewReader(code)
+		err := cmd.Run()
+		cancel()
+		if err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func openRemoteVerification(uri string) {
+	var opener string
+	switch runtime.GOOS {
+	case "darwin":
+		opener = "open"
+	case "linux":
+		opener = "xdg-open"
+	default:
+		return
+	}
+	cmd := osexec.Command(opener, uri)
+	if cmd.Start() == nil {
+		go func() { _ = cmd.Wait() }()
 	}
 }
 
