@@ -482,7 +482,9 @@ func cmdDelete(args []string) int {
 		}
 		defer clear(c.session.VaultKey)
 		id := remote.ItemID(c.session.VaultKey, ref)
-		if err := c.request(context.Background(), http.MethodDelete, "items/"+id, nil, nil); err != nil {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		if err := c.request(ctx, http.MethodDelete, "items/"+id, nil, nil); err != nil {
 			return remoteFail(err)
 		}
 		fmt.Printf("deleted %q from source %q\n", ref, spec.Name)
