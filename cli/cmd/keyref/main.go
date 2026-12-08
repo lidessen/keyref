@@ -93,6 +93,8 @@ func dispatch(cmd string, args []string) int {
 	switch cmd {
 	case "remote":
 		return cmdRemote(args)
+	case "push", "pull":
+		return cmdTransfer(cmd, args)
 	case "server":
 		return cmdServer(args)
 	case "source":
@@ -167,6 +169,10 @@ commands:
                           show or configure credential sources
   remote <login|logout|list|get|set|delete|exec>
                           use a GitHub-authenticated remote vault
+  push [--all] [--from NAME] [--overwrite] [--dry-run] [REF...]
+                          copy entries from a local vault to the remote vault
+  pull [--all] [--to NAME] [--overwrite] [--dry-run] [REF...]
+                          copy entries from the remote vault to a local vault
   server [set <origin>]   show or set the sync-server origin
   pair [--name <label>]   pair with the iOS vault (QR code + fingerprint)
                             --kind decider pairs an auto-approval delegate

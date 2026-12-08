@@ -17,6 +17,8 @@ Commands (design §12.2 and §17, implemented):
 | `keyref import-env --file PATH --map NAME=REF` | Import explicitly selected assignments into a local vault |
 | `keyref get <ref>` | Masked metadata as text or JSON. The `--reveal` mode for local and remote vaults requires terminal confirmation and writes raw bytes |
 | `keyref rename <old-ref> <new-ref> [--vault NAME]` | Change an entry's ref within one local vault |
+| `keyref push [--all] [--from NAME] [--overwrite] [--dry-run] [REF...]` | Copy local entries to the signed-in remote vault |
+| `keyref pull [--all] [--to NAME] [--overwrite] [--dry-run] [REF...]` | Copy remote entries into a local vault |
 | `keyref delete <ref>` | Delete an entry from a local or remote vault |
 | `keyref doctor [--vault NAME]` | Diagnose the selected vault without changing it |
 | `keyref list` | Names, refs, masks and source names across configured vaults |
@@ -202,3 +204,28 @@ OS keyring, scoped to the server origin and Keyref data directory.
 Signing into the same GitHub account on another device accesses the
 same vault. The account vault supports up to 128 entries with values
 up to 64 KiB each.
+
+### Copy entries between vaults
+
+After signing in with `keyref remote login`, use `keyref push` to copy entries
+to the account vault or `keyref pull` to copy them back. Both commands default
+to the local vault named `local`. Use `--from NAME` with push or `--to NAME`
+with pull to select another local vault. Initialize the pull destination with
+`keyref init --vault NAME` first.
+
+```sh
+keyref push --all --dry-run
+keyref push example-token
+keyref pull --all --dry-run
+keyref pull --all
+```
+
+Choose `--all` or pass one or more refs. Existing destination entries are
+skipped unless you pass `--overwrite`. A dry run uses only metadata and shows
+the planned actions and counts. A transfer with pending writes asks once on the
+controlling terminal. Answer `y` or `yes` to proceed.
+
+Transfers copy secret bytes and descriptions. Push reports when entries have
+login fields or local execution policy that the account vault cannot preserve.
+The remote vault limits each secret to 64 KiB. Pull stores entries as ordinary
+local secrets. An overwrite replaces the destination entry and its metadata.
