@@ -13,5 +13,11 @@
   },
   "devDependencies": {
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "@shikijs/langs": "4.6.1",
+    "marked": "18.4.0",
+    "pele": "1.13.0",
+    "shiki": "4.6.1"
   }
 }
