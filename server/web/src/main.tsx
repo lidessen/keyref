@@ -59,6 +59,9 @@ function App() {
   const busy = signal(false);
   const editRef = signal("");
   const editID = signal("");
+  const refValue = signal("");
+  const secretValue = signal("");
+  const descriptionValue = signal("");
   const editing = signal(false);
   const confirmRef = signal("");
   const confirmID = signal("");
@@ -86,11 +89,18 @@ function App() {
   const deleteMessage = derived(() => `Delete “${confirmRef.value}” from this vault? This cannot be undone.`);
 
   function clearMessages() { error.value = ""; notice.value = ""; }
+  function clearEditor() {
+    editing.value = false;
+    editRef.value = "";
+    editID.value = "";
+    refValue.value = "";
+    secretValue.value = "";
+    descriptionValue.value = "";
+  }
   function fail(cause: unknown) {
     if (cause instanceof APIError && cause.status === 401) {
       items.value = [];
-      document.querySelector<HTMLFormElement>("#credential-form")?.reset();
-      editing.value = false;
+      clearEditor();
       confirmRef.value = "";
       screen.value = "signed-out";
       error.value = "Your session has expired. Sign in again.";
@@ -124,7 +134,8 @@ function App() {
     catch (cause) { if (!(cause instanceof APIError && cause.status === 401)) { fail(cause); return; } }
     items.value = [];
     resetSearch();
-    editing.value = false;
+    clearEditor();
+    confirmRef.value = "";
     screen.value = "signed-out";
   }
   function openEditor(item?: Item) {
@@ -132,19 +143,18 @@ function App() {
     opener = document.activeElement as HTMLElement | null;
     editRef.value = item?.ref ?? "";
     editID.value = item?.id ?? "";
-    const form = document.querySelector<HTMLFormElement>("#credential-form")!;
-    form.reset();
-    (form.elements.namedItem("ref") as HTMLInputElement).value = item?.ref ?? "";
-    (form.elements.namedItem("description") as HTMLInputElement).value = item?.description ?? "";
+    refValue.value = item?.ref ?? "";
+    secretValue.value = "";
+    descriptionValue.value = item?.description ?? "";
     editing.value = true;
     requestAnimationFrame(() => {
+      const form = document.querySelector<HTMLFormElement>("#credential-form")!;
       if (!form.contains(document.activeElement)) (form.elements.namedItem(item ? "description" : "ref") as HTMLInputElement).focus();
     });
   }
   function closeEditor() {
     error.value = "";
-    editing.value = false;
-    document.querySelector<HTMLFormElement>("#credential-form")?.reset();
+    clearEditor();
     restoreFocus();
   }
   function closeConfirmation() {
@@ -167,8 +177,6 @@ function App() {
   }
   function resetSearch() {
     query.value = "";
-    const input = document.querySelector<HTMLInputElement>("#search");
-    if (input) input.value = "";
   }
   function clearSearch() {
     resetSearch();
@@ -193,20 +201,20 @@ function App() {
     event.preventDefault();
     if (busy.value) return;
     clearMessages();
-    const form = event.currentTarget as HTMLFormElement;
-    const fields = new FormData(form);
-    const ref = editRef.value || String(fields.get("ref") ?? "").trim();
-    const value = String(fields.get("value") ?? "");
+    const wasEdit = Boolean(editRef.value);
+    const ref = editRef.value || refValue.value.trim();
+    const value = secretValue.value;
+    const description = descriptionValue.value;
     if (!/^(?:[a-z]|[a-z][a-z0-9-]{0,62}[a-z0-9])$/.test(ref)) { error.value = "Use 1–64 lowercase letters, numbers, or hyphens. Start with a letter and end with a letter or number."; return; }
-    if (!editRef.value && !value) { error.value = "Enter a value for the new credential."; return; }
+    if (!wasEdit && !value) { error.value = "Enter a value for the new credential."; return; }
     busy.value = true;
     try {
-      await request(editRef.value ? "items/" + encodeURIComponent(editID.value) : "items", editRef.value ? "PATCH" : "POST", {
-        ref, description: String(fields.get("description") ?? ""), ...(value ? { value } : {}),
+      await request(wasEdit ? "items/" + encodeURIComponent(editID.value) : "items", wasEdit ? "PATCH" : "POST", {
+        ref, description, ...(value ? { value } : {}),
       });
       closeEditor();
       await refresh();
-      notice.value = editRef.value ? "Credential updated." : "Credential added.";
+      notice.value = wasEdit ? "Credential updated." : "Credential added.";
     } catch (cause) { fail(cause); }
     finally { busy.value = false; }
   }
@@ -270,7 +278,7 @@ function App() {
             <div className="search">
               <label className="sr-only" htmlFor="search">Search credentials</label>
               <Icon name="search" />
-              <Input id="search" type="search" placeholder="Search by reference or description" onInput={(event: Event) => { query.value = (event.target as HTMLInputElement).value; }} />
+              <Input id="search" type="search" placeholder="Search by reference or description" value={query} onValueChange={(next) => { query.value = next; }} />
             </div>
             <span className="count" role="status">{count}</span>
           </div>
@@ -319,17 +327,17 @@ function App() {
         <form id="credential-form" onSubmit={save}>
           <div className="form-field">
             <label htmlFor="ref">Reference</label>
-            <Input id="ref" name="ref" placeholder="e.g. openai-prod" disabled={refDisabled} autocomplete="off" aria-describedby="ref-help" />
+            <Input id="ref" name="ref" value={refValue} onValueChange={(next) => { refValue.value = next; }} placeholder="e.g. openai-prod" disabled={refDisabled} autocomplete="off" aria-describedby="ref-help" />
             <small id="ref-help">Lowercase letters, numbers and hyphens.</small>
           </div>
           <div className="form-field">
             <label htmlFor="value">Secret value</label>
-            <Input id="value" name="value" type="password" autocomplete="new-password" aria-describedby="value-help" />
+            <Input id="value" name="value" value={secretValue} onValueChange={(next) => { secretValue.value = next; }} type="password" autocomplete="new-password" aria-describedby="value-help" />
             <small id="value-help">{secretHelp}</small>
           </div>
           <div className="form-field">
             <label htmlFor="description">Description <span>optional</span></label>
-            <Input id="description" name="description" />
+            <Input id="description" name="description" value={descriptionValue} onValueChange={(next) => { descriptionValue.value = next; }} />
           </div>
           <div className="alert error" role="alert" hidden={errorHidden}>{error}</div>
           <div className="dialog-actions">

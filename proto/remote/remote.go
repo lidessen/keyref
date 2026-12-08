@@ -49,6 +49,10 @@ type Session struct {
 	VaultKey []byte `json:"vault_key"`
 }
 
+type SessionInfo struct {
+	ExpiresAt int64 `json:"expires_at"` // Unix milliseconds.
+}
+
 type Item struct {
 	ID       string `json:"id"`
 	Metadata []byte `json:"metadata"`

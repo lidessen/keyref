@@ -81,6 +81,7 @@ func (v *Vault) Handler() http.Handler {
 	v.registerBrowser(mux)
 	mux.HandleFunc("POST /v1/remote/login/device", v.begin)
 	mux.HandleFunc("POST /v1/remote/login/poll", v.poll)
+	mux.HandleFunc("GET /v1/remote/session", v.authorize(v.sessionStatus))
 	mux.HandleFunc("DELETE /v1/remote/session", v.authorize(v.logout))
 	mux.HandleFunc("GET /v1/remote/items", v.authorize(v.list))
 	mux.HandleFunc("GET /v1/remote/items/{id}", v.authorize(v.get))
@@ -230,6 +231,20 @@ func (v *Vault) authorize(handler accountHandler) http.HandlerFunc {
 		}
 		handler(w, r, account, digest)
 	}
+}
+
+func (v *Vault) sessionStatus(w http.ResponseWriter, r *http.Request, _ int64, digest [32]byte) {
+	var expires int64
+	err := v.store.DB().QueryRowContext(r.Context(), "SELECT expires FROM account_sessions WHERE token_hash = ? AND expires > ?", digest[:], time.Now().UnixMilli()).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	respond(w, http.StatusOK, remote.SessionInfo{ExpiresAt: expires})
 }
 
 func (v *Vault) logout(w http.ResponseWriter, r *http.Request, _ int64, digest [32]byte) {

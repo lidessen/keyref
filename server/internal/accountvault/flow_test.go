@@ -71,6 +71,67 @@ func TestSessionTTL(t *testing.T) {
 	checkExpiry(t, 12*time.Hour)
 }
 
+func TestSessionStatus(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	v, err := Open(ctx, st, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)), "fixture", "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := v.issue(ctx, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(session.VaultKey)
+	handler := v.Handler()
+	request := func(method, token string, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, remote.Path+"session", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		result := httptest.NewRecorder()
+		handler.ServeHTTP(result, req)
+		if result.Code != wantStatus {
+			t.Fatalf("%s session returned %d, want %d", method, result.Code, wantStatus)
+		}
+		return result
+	}
+
+	digest := sha256.Sum256([]byte(session.Token))
+	var expires int64
+	if err := st.DB().QueryRowContext(ctx, "SELECT expires FROM account_sessions WHERE token_hash = ?", digest[:]).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	result := request(http.MethodGet, session.Token, http.StatusOK)
+	var info remote.SessionInfo
+	if err := json.NewDecoder(result.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if info.ExpiresAt != expires {
+		t.Fatalf("expires_at = %d, want %d", info.ExpiresAt, expires)
+	}
+
+	request(http.MethodGet, "", http.StatusUnauthorized)
+	request(http.MethodDelete, session.Token, http.StatusNoContent)
+	request(http.MethodGet, session.Token, http.StatusUnauthorized)
+
+	expired, err := v.issue(ctx, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(expired.VaultKey)
+	expiredDigest := sha256.Sum256([]byte(expired.Token))
+	if _, err := st.DB().ExecContext(ctx, "UPDATE account_sessions SET expires = ? WHERE token_hash = ?", time.Now().Add(-time.Minute).UnixMilli(), expiredDigest[:]); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodGet, expired.Token, http.StatusUnauthorized)
+}
+
 func TestRemoteCLIFlow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the CLI binary")
