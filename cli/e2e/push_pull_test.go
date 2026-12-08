@@ -102,8 +102,8 @@ func TestPushPull(t *testing.T) {
 
 	from := newClient()
 	check(localRun(t, from, "", "init"), 0)
-	check(localRun(t, from, localSecret, "set", "first", "--description", "first description", "--expect-command", "curl"), 0)
-	check(localRun(t, from, otherSecret, "set", "second"), 0)
+	check(localRun(t, from, localSecret, "set", "first", "--vault", "local", "--description", "first description", "--expect-command", "curl"), 0)
+	check(localRun(t, from, otherSecret, "set", "second", "--vault", "local"), 0)
 	check(localRunNoTTY(t, from, "push", "--all", "--dry-run"), 0,
 		"create first", "create second", "create 2, overwrite 0, skip 0", "cannot preserve")
 	check(localRunNoTTY(t, from, "push", "--all"), exitcode.PolicyRejection, "controlling terminal")
@@ -142,14 +142,14 @@ func TestPushPull(t *testing.T) {
 	check(localRunNoTTY(t, to, "pull", "--all", "--to", "work"), 0, "create 0, overwrite 0, skip 2")
 	assertRequests(2, 2, 2)
 
-	check(localRun(t, from, replacement, "set", "first"), 0)
+	check(localRun(t, from, replacement, "set", "first", "--vault", "local"), 0)
 	check(localRevealRun(t, from, "push", "first", "--from", "local", "--overwrite"), 0, "create 0, overwrite 1, skip 0")
 	assertRequests(3, 3, 2)
 	check(localRevealRun(t, to, "pull", "--all", "--to", "work", "--overwrite"), 0, "create 0, overwrite 2, skip 0")
 	assertRequests(3, 3, 4)
 	assertValue("first", replacement)
 
-	check(localRun(t, from, strings.Repeat("a", remote.MaxSecret+1), "set", "too-large"), 0)
+	check(localRun(t, from, strings.Repeat("a", remote.MaxSecret+1), "set", "too-large", "--vault", "local"), 0)
 	check(localRevealRun(t, from, "push", "--all", "--overwrite"), 2, "remote secret limit")
 	assertRequests(3, 3, 4)
 }
