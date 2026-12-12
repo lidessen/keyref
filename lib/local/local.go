@@ -166,6 +166,10 @@ type Meta struct {
 	Type        string `json:"type,omitempty"`
 	Username    string `json:"username,omitempty"`
 	URL         string `json:"url,omitempty"`
+	Host        string `json:"host,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	SSHAuth     string `json:"sshAuth,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// Incomplete marks legacy metadata whose mask and size are unknown.
 	// It is derived on read and is never stored in the encrypted JSON.
 	Incomplete bool `json:"-"`
@@ -182,6 +186,10 @@ type PutOptions struct {
 	AllowArgv        bool
 	Username         *string
 	URL              string
+	SSHAuth          string
+	Host             string
+	Port             int
+	Passphrase       []byte // caller retains ownership and wipes it
 }
 
 // maskPrefixes is the §6.1 longest-prefix table used for non-password
@@ -553,7 +561,6 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 		V:           1,
 		Ref:         ref,
 		Description: opts.Description,
-		Masked:      Mask(value),
 		Bytes:       len(value),
 		UpdatedAt:   time.Now().UnixMilli(),
 		Policy: Policy{
@@ -563,7 +570,16 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 		},
 	}
 	stored := value
-	if opts.Username != nil {
+	if opts.SSHAuth != "" {
+		stored, err = prepareSSH(m, opts, value)
+		if err != nil {
+			return false, err
+		}
+		defer keycrypto.WipeKey(stored)
+	} else {
+		m.Masked = Mask(value)
+	}
+	if opts.SSHAuth == "" && opts.Username != nil {
 		if !utf8.Valid(value) || !utf8.ValidString(*opts.Username) {
 			return false, ErrInvalidStore
 		}
@@ -666,7 +682,7 @@ func (s *Store) openMeta(id string, blob []byte) (*Meta, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, classify(ErrCorruptStore, "", err)
 	}
-	if (m.Type != "" && m.Type != "login") || (m.Type == "" && (m.Username != "" || m.URL != "")) {
+	if (m.Type != "" && m.Type != "login" && m.Type != "ssh") || (m.Type == "" && (m.Username != "" || m.URL != "")) || !validSSHMeta(&m) {
 		return nil, ErrCorruptStore
 	}
 	if m.V != 1 || !ValidRef(m.Ref) || m.Bytes < 0 || m.Bytes > maxValue || m.Masked == "" || !m.Policy.valid() {
@@ -774,6 +790,15 @@ func (s *Store) Use(ctx context.Context, ref string, fn func([]byte) error) erro
 		defer keycrypto.WipeKey(username)
 		defer keycrypto.WipeKey(value)
 		return fn(value)
+	}
+	if m != nil && m.Type == "ssh" {
+		cred, err := decodeSSH(plain, m)
+		if err != nil {
+			return err
+		}
+		keycrypto.WipeKey(cred.Passphrase)
+		defer keycrypto.WipeKey(cred.Secret)
+		return fn(cred.Secret)
 	}
 	return fn(plain)
 }
@@ -902,18 +927,18 @@ func (s *Store) read(ctx context.Context, ref string) ([]byte, *Meta, error) {
 		// the row, not the caller's key (design §17.7).
 		return nil, nil, classify(ErrCorruptStore, "", err)
 	}
+	var m *Meta
+	if metaBlob != nil {
+		// Preserve legacy Use behavior when ordinary metadata cannot be decoded.
+		m, _ = s.openMeta(id, metaBlob)
+	}
+	if m == nil && looksLikeSSHPayload(plain) {
+		keycrypto.WipeKey(plain)
+		return nil, nil, ErrCorruptStore
+	}
 	if err := s.backfillMeta(ctx, ref, id, blob, metaBlob, plain); err != nil {
 		keycrypto.WipeKey(plain)
 		return nil, nil, err
-	}
-	var m *Meta
-	if metaBlob != nil {
-		m, err = s.openMeta(id, metaBlob)
-		// Preserve legacy Use behavior when metadata cannot be decoded.
-		// Callers that require metadata, including the CLI, validate it first.
-		if err != nil {
-			m = nil
-		}
 	}
 	return plain, m, nil
 }

@@ -34,10 +34,12 @@ import (
 // The engine does not know about sources or vault types: adapters
 // translate their own metadata into Policy before calling Run.
 type ResolvedRef struct {
-	Ref      string
-	Policy   Policy
-	Value    *secret.Plaintext // guarded; destroyed by Run
-	Username *secret.Plaintext // guarded; the other login field for redaction
+	Ref           string
+	Policy        Policy
+	Value         *secret.Plaintext // guarded; destroyed by Run
+	Username      *secret.Plaintext // guarded; the other login field for redaction
+	SSHAuth       string
+	SSHPassphrase *secret.Plaintext // guarded; destroyed by Run
 	// Injectable marks a ref whose value may be injected at all.
 	Injectable bool
 	// Message marks an sms:<message_id> ref (design v0.8 §14.5). Such a
@@ -109,16 +111,18 @@ type ValueResolver func(ref string) (*secret.Plaintext, int, string)
 // Request is one `keyref exec` invocation.
 type Request struct {
 	// DryRun stops after metadata-based policy checks, before resolving values.
-	DryRun     bool
-	EnvRefs    []string // NAME=REF
-	PassNames  []string // NAME from the caller environment
-	StdinRef   string
-	LoginRef   string   // username then value from one synced item on stdin
-	FdRefs     []string // N=REF
-	FdTemplate string
-	FdRaw      bool
-	AllowArgv  bool
-	Argv       []string
+	DryRun            bool
+	EnvRefs           []string // NAME=REF
+	PassNames         []string // NAME from the caller environment
+	StdinRef          string
+	LoginRef          string // username then value from one synced item on stdin
+	SSHRef            string
+	SSHAskpassCommand []string // executable and fixed arguments for RunSSHAskpassClient
+	FdRefs            []string // N=REF
+	FdTemplate        string
+	FdRaw             bool
+	AllowArgv         bool
+	Argv              []string
 
 	// Pty runs the child on a pseudo-terminal owned by keyref (design.md
 	// §7.1); Stdin, when set, is forwarded into the pty input. Replies
@@ -159,8 +163,12 @@ func Run(req *Request) int {
 	// rejection paths below (design.md §12.2: explicit zeroing).
 	defer func() {
 		for _, rr := range req.Refs {
+			if rr == nil {
+				continue
+			}
 			rr.Value.Destroy()
 			rr.Username.Destroy()
+			rr.SSHPassphrase.Destroy()
 		}
 	}()
 
@@ -193,6 +201,10 @@ func baseOutcome(req *Request) *Outcome {
 	if req.LoginRef != "" {
 		usedRefs[req.LoginRef] = true
 		injection["stdin-login"] = true
+	}
+	if req.SSHRef != "" {
+		usedRefs[req.SSHRef] = true
+		injection["ssh"] = true
 	}
 	if req.Pty {
 		injection["pty"] = true
@@ -241,6 +253,10 @@ func run(req *Request) (int, *Outcome) {
 		return code, outcome.deny(state)
 	}
 
+	if req.SSHRef != "" && !validSSHRequest(req) {
+		fmt.Fprintln(req.Stderr, "keyref: invalid SSH injection fields")
+		return deny(exitcode.InjectionInvalid, "ssh-fields")
+	}
 	if req.LoginRef != "" {
 		if reason := loginPreflight(req); reason != "" {
 			fmt.Fprintln(req.Stderr, "keyref:", reason)
@@ -481,15 +497,28 @@ func run(req *Request) (int, *Outcome) {
 	// Resolve values lazily (rejected attempts above never decrypt).
 	for _, ref := range outcome.Refs {
 		rr := req.Refs[ref]
-		if rr.Value != nil {
+		if rr != nil && rr.Value != nil {
 			continue
 		}
 		if req.ResolveValue == nil {
+			if ref == req.SSHRef {
+				return deny(exitcode.InjectionInvalid, "ssh-fields")
+			}
 			return deny(1, "internal")
 		}
 		pt, code, state := req.ResolveValue(ref)
 		if pt == nil {
+			if ref == req.SSHRef && (code == 0 || !validSSHRef(req.Refs[ref])) {
+				return deny(exitcode.InjectionInvalid, "ssh-fields")
+			}
 			return deny(code, state)
+		}
+		if ref == req.SSHRef {
+			rr = req.Refs[ref]
+			if !validSSHRef(rr) {
+				pt.Destroy()
+				return deny(exitcode.InjectionInvalid, "ssh-fields")
+			}
 		}
 		rr.Value = pt
 	}
@@ -593,8 +622,36 @@ func run(req *Request) (int, *Outcome) {
 			}
 		}
 	}
+	if req.SSHRef != "" {
+		rr := req.Refs[req.SSHRef]
+		if !validSSHRef(rr) || len(rr.Value.Bytes()) == 0 || len(rr.Value.Bytes()) > maxSSHSecret {
+			return deny(exitcode.InjectionInvalid, "ssh-fields")
+		}
+		addSSHRedactionSecrets(secrets, req.SSHRef+"#value", rr.Value.Bytes())
+		if rr.SSHPassphrase != nil {
+			passphrase := rr.SSHPassphrase.Bytes()
+			secrets[req.SSHRef+"#passphrase"] = passphrase
+			addSSHRedactionSecrets(secrets, req.SSHRef+"#passphrase", passphrase)
+		}
+		env, cleanup, err := stageSSH(rr, req.SSHAskpassCommand)
+		if err != nil {
+			fmt.Fprintln(req.Stderr, "keyref:", err)
+			if errors.Is(err, errSSHFields) {
+				return deny(exitcode.InjectionInvalid, "ssh-fields")
+			}
+			return deny(exitcode.CannotStart, "ssh-staging")
+		}
+		defer cleanup()
+		childEnv = append(childEnv, env...)
+		for _, entry := range env {
+			if token, ok := strings.CutPrefix(entry, "KEYREF_ASKPASS_TOKEN="); ok {
+				secrets[req.SSHRef+"#token"] = []byte(token)
+				defer clear(secrets[req.SSHRef+"#token"])
+			}
+		}
+	}
 	var replacement []byte
-	if req.LoginRef != "" {
+	if req.LoginRef != "" || req.SSHRef != "" {
 		replacement = []byte("***")
 	}
 	stdoutRed := newRedactor(secrets, replacement)
@@ -1011,6 +1068,7 @@ func CollectRefs(req *Request) []string {
 	}
 	add(req.StdinRef)
 	add(req.LoginRef)
+	add(req.SSHRef)
 	for _, rp := range req.Replies {
 		add(rp.Ref)
 	}

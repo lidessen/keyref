@@ -91,6 +91,9 @@ func (s *Store) Rename(ctx context.Context, oldRef, newRef string) error {
 		return classify(ErrCorruptStore, "", err)
 	}
 	defer keycrypto.WipeKey(plain)
+	if metaNull && looksLikeSSHPayload(plain) {
+		return ErrCorruptStore
+	}
 	if m.Type == "login" {
 		username, value, err := decodeLogin(plain, m)
 		keycrypto.WipeKey(username)
@@ -98,6 +101,12 @@ func (s *Store) Rename(ctx context.Context, oldRef, newRef string) error {
 		if err != nil {
 			return err
 		}
+	} else if m.Type == "ssh" {
+		cred, err := decodeSSH(plain, m)
+		if err != nil {
+			return err
+		}
+		cred.wipe()
 	} else if m.Incomplete {
 		m.Masked, m.Bytes = Mask(plain), len(plain)
 	} else if m.Bytes != len(plain) {

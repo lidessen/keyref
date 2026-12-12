@@ -254,3 +254,12 @@ func allowedHostsFromArgv(argv []string, allowedHosts []string) error {
 	}
 	return nil
 }
+
+// sshEnvConflict checks variables reserved by the SSH brokers for this run.
+func sshEnvConflict(name string) bool {
+	switch name {
+	case "KEYREF_ASKPASS_SOCK", "KEYREF_ASKPASS_TOKEN", "SSH_AUTH_SOCK":
+		return true
+	}
+	return false
+}
