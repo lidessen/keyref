@@ -146,9 +146,9 @@ func cmdTransfer(command string, args []string) int {
 		}
 		if push && item.verb != "skip" {
 			entry := localByRef[item.ref]
-			if entry.Type == "login" || entry.Policy.AllowArgv ||
+			if entry.Type == "login" || entry.Type == "ssh" || entry.Policy.AllowArgv ||
 				len(entry.Policy.AllowedHosts) > 0 || len(entry.Policy.ExpectedCommands) > 0 {
-				fmt.Fprintf(os.Stderr, "keyref: note: %q will transfer as a secret value and description only. The remote vault cannot preserve login fields or local execution policy.\n", item.ref)
+				fmt.Fprintf(os.Stderr, "keyref: note: %q will transfer as a secret value and description only. The remote vault cannot preserve login fields, SSH metadata (including passphrases), or local execution policy.\n", item.ref)
 			}
 		}
 	}

@@ -32,6 +32,10 @@ type Entry struct {
 	Type             string   `json:"type"`
 	Username         string   `json:"username,omitempty"`
 	URL              string   `json:"url,omitempty"`
+	Host             string   `json:"host,omitempty"`
+	Port             int      `json:"port,omitempty"`
+	SSHAuth          string   `json:"sshAuth,omitempty"`
+	Fingerprint      string   `json:"fingerprint,omitempty"`
 	Masked           string   `json:"masked"`
 	Sensitivity      string   `json:"sensitivity"`
 	Injectable       bool     `json:"injectable"`

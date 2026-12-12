@@ -110,6 +110,33 @@ Neowind's `run --login REF` launches `keyref` from its `PATH` and reads the logi
 
 `--timeout` still bounds the approval wait, not the child's runtime. The child stays in the caller's process group, so the caller can cancel Keyref and the child together. Sending a standalone SIGINT or SIGTERM to the child after it started terminates that child. Operations already issued still have to be settled against the consuming program's receipt. Keyref does not automatically re-issue an approval or restart the child after a cancellation, a timeout or the child's exit.
 
+### SSH credentials
+
+Save an SSH password in a local vault and enter it at the hidden prompt, or
+supply it on stdin. Save a private key with `--key-file` or pipe its exact bytes
+with `--auth key`. An encrypted key prompts for its passphrase on the
+controlling terminal.
+
+```sh
+keyref set server-password --type ssh --auth password --host server.example.com --username alice --port 2222
+keyref set git-key --type ssh --auth key --host git.example.com --username git --port 0 --key-file ./id_ed25519
+keyref ssh server-password -- uptime
+keyref ssh git-key --dry-run
+keyref exec --ssh git-key -- ssh git@git.example.com
+```
+
+`keyref ssh` uses the stored host, optional username and port. For key
+credentials it sets OpenSSH's `IdentitiesOnly=yes`, so configure
+`IdentityFile` for that host with the matching public key. `keyref exec --ssh`
+uses the destination in your command. Both launch an ephemeral SSH agent for
+private keys or an askpass helper for passwords, with redaction of matching
+bytes in captured output. The MCP `exec` tool accepts the same local ref in
+`ssh_ref`, for example `{"argv":["ssh","git@git.example.com"],"ssh_ref":"git-key"}`.
+
+Use `keyref list --type ssh`, `keyref list --url server.example.com:2222` or
+`keyref get git-key` to inspect masked metadata. Key entries include the public
+key fingerprint.
+
 ### Go library
 
 `github.com/lidessen/keyref/lib` is the standalone module for embedding. It holds the local store, the execution engine and the shared low-level packages; it must not import `cli/`.
@@ -237,6 +264,8 @@ the planned actions and counts. A transfer with pending writes asks once on the
 controlling terminal. Answer `y` or `yes` to proceed.
 
 Transfers copy secret bytes and descriptions. Push reports when entries have
-login fields or local execution policy that the account vault cannot preserve.
+login fields, SSH metadata or local execution policy that the account vault
+cannot preserve. For an encrypted SSH key, the transfer copies the private
+key bytes and drops the separately stored passphrase.
 The remote vault limits each secret to 64 KiB. Pull stores entries as ordinary
 local secrets. An overwrite replaces the destination entry and its metadata.

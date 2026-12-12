@@ -104,13 +104,14 @@ func mcpTools() []mcpTool {
 		{
 			Name: "exec",
 			Description: "Run a command with secrets injected. Equivalent to `keyref exec`: put {{keyref:REF}} placeholders where secrets belong in argv " +
-				"(requires allow_argv and the item policy), bind environment variables to refs with env (NAME → REF), or pass one ref via stdin_ref. " +
+				"(requires allow_argv and the item policy), bind environment variables to refs with env (NAME → REF), pass one ref via stdin_ref, or inject a local SSH credential via ssh_ref using an ephemeral agent or askpass. " +
 				"Child stdout/stderr are returned REDACTED together with the exit code. " +
 				refNotSecret,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"argv":{"type":"array","items":{"type":"string"},"description":"command and arguments; may contain {{keyref:REF}} placeholders"},` +
 				`"env":{"type":"object","additionalProperties":{"type":"string"},"description":"environment variable name → item ref"},` +
 				`"stdin_ref":{"type":"string","description":"item ref written to the child's stdin"},` +
+				`"ssh_ref":{"type":"string","description":"local SSH credential ref injected via an ephemeral agent or askpass without exposing the secret"},` +
 				`"allow_argv":{"type":"boolean","description":"allow {{keyref:REF}} placeholders in argv (also needs the item's allowArgv policy)"},` +
 				`"timeout":{"type":"number","description":"approval wait timeout in seconds (approval items, default 120)"}` +
 				`},"required":["argv"],"additionalProperties":false}`),
@@ -250,6 +251,7 @@ func textResult(text string, isError bool) mcpCallResult {
 type mcpExecArgs struct {
 	Argv      []string          `json:"argv"`
 	Env       map[string]string `json:"env"`
+	SSHRef    string            `json:"ssh_ref"`
 	StdinRef  string            `json:"stdin_ref"`
 	AllowArgv bool              `json:"allow_argv"`
 	Timeout   float64           `json:"timeout"`
@@ -475,6 +477,7 @@ func (s *mcpServer) toolExec(args json.RawMessage) (any, *mcpError) {
 	code := runExecCore(execOptions{
 		EnvRefs:   envs,
 		StdinRef:  a.StdinRef,
+		SSHRef:    a.SSHRef,
 		AllowArgv: a.AllowArgv,
 		Argv:      a.Argv,
 		Timeout:   timeout,

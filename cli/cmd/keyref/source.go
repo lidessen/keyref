@@ -304,8 +304,12 @@ func cmdSet(args []string) int {
 	description := fs.String("description", "", "description stored in the entry meta")
 	var allowHosts, expectedCommands stringList
 	allowArgv := fs.Bool("allow-argv", false, "allow secret injection into arguments")
-	entryType := fs.String("type", "", "entry type: secret or login")
-	username := fs.String("username", "", "store a login with this username")
+	entryType := fs.String("type", "", "entry type: secret, login, or ssh")
+	auth := fs.String("auth", "", "SSH auth method: password or key (used with --type ssh)")
+	host := fs.String("host", "", "SSH host (used with --type ssh)")
+	port := fs.Int("port", 0, "SSH port (used with --type ssh; optional)")
+	keyFile := fs.String("key-file", "", "path to SSH private key file (used with --type ssh --auth key)")
+	username := fs.String("username", "", "username for a login or SSH credential")
 	loginURL := fs.String("url", "", "login URL (requires --username)")
 	fs.Var(&expectedCommands, "expect-command", "name an expected local consumer command for warnings (repeatable)")
 	fs.Var(&allowHosts, "allow-host", "allow hosts of HTTP(S) URLs passed in argv (repeatable)")
@@ -321,15 +325,26 @@ func cmdSet(args []string) int {
 	if !local.ValidRef(ref) {
 		return fatalf(2, "invalid ref %q: a ref is one lowercase letter, or 2-64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit", ref)
 	}
-	if *entryType != "" && *entryType != "secret" && *entryType != "login" {
-		return fatalf(2, "--type must be secret or login")
+	if *entryType != "" && *entryType != "secret" && *entryType != "login" && *entryType != "ssh" {
+		return fatalf(2, "--type must be secret, login, or ssh")
 	}
 	opts := local.PutOptions{Description: *description, AllowedHosts: allowHosts, ExpectedCommands: expectedCommands, AllowArgv: *allowArgv, URL: *loginURL}
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "username" {
-			opts.Username = username
-		}
-	})
+	visited := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	isSSH := *entryType == "ssh"
+	hasSSHFlags := visited["auth"] || visited["host"] || visited["port"] || visited["key-file"]
+	if (isSSH || hasSSHFlags) && visited["url"] {
+		return fatalf(2, "--url cannot be combined with SSH credentials")
+	}
+	if hasSSHFlags && !isSSH {
+		return fatalf(2, "SSH flags require --type ssh")
+	}
+	if *port < 0 || *port > 65535 {
+		return fatalf(2, "--port must be between 0 and 65535")
+	}
+	if visited["username"] {
+		opts.Username = username
+	}
 	if *entryType == "secret" && (opts.Username != nil || *loginURL != "") {
 		return fatalf(2, "--type secret cannot be combined with login flags")
 	}
@@ -338,34 +353,34 @@ func cmdSet(args []string) int {
 			return fatalf(2, "--type login requires --username when stdin is not a terminal")
 		}
 		fmt.Fprint(os.Stderr, "username: ")
-		// Read one byte at a time so no password input is buffered ahead.
-		var line []byte
-		var b [1]byte
-		for {
-			n, err := os.Stdin.Read(b[:])
-			if n > 0 && b[0] == '\n' {
-				break
-			}
-			if n > 0 {
-				line = append(line, b[0])
-			}
-			if err != nil {
-				return fatalf(2, "could not read username")
-			}
+		name, err := readTerminalLine(os.Stdin)
+		if err != nil {
+			return fatalf(2, "could not read username")
 		}
-		name := strings.TrimSuffix(string(line), "\r")
 		opts.Username = &name
 	}
 	if opts.Username == nil && *loginURL != "" {
 		return fatalf(2, "--url requires --username")
 	}
 	p := mustPaths()
+	if isSSH {
+		selectedSpec, selected, err := source.SelectedForDiscovery(p, *sourceName)
+		if err != nil {
+			return fatalf(2, "%v", err)
+		}
+		if selected && selectedSpec.Kind != source.KindLocal {
+			return fatalf(2, "SSH credentials are supported on local vaults")
+		}
+	}
 	spec, client, err := writableSource(p, *sourceName)
 	if err != nil {
 		return fatalf(2, "%v", err)
 	}
 	if client != nil {
 		defer clear(client.session.VaultKey)
+		if isSSH {
+			return fatalf(2, "SSH credentials are supported on local vaults")
+		}
 		if len(allowHosts) > 0 || len(expectedCommands) > 0 || *allowArgv || opts.Username != nil || *loginURL != "" {
 			return fatalf(2, "local policy and login flags are available for local sources")
 		}
@@ -381,12 +396,19 @@ func cmdSet(args []string) int {
 		return localOpenError(err)
 	}
 	defer vault.Close()
-	if *entryType == "login" && term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprint(os.Stderr, "password: ")
-	}
-	value, err := readLocalSecret(os.Stdin, *raw)
-	if err != nil {
-		return fatalf(1, "%v", err)
+	var value []byte
+	if isSSH {
+		opts.Host, opts.Port, opts.SSHAuth = *host, *port, *auth
+		value = readSSHCredential(&opts, visited, *keyFile, *raw)
+		defer secret.Wipe(opts.Passphrase)
+	} else {
+		if *entryType == "login" && term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Fprint(os.Stderr, "password: ")
+		}
+		value, err = readLocalSecret(os.Stdin, *raw)
+		if err != nil {
+			return fatalf(1, "%v", err)
+		}
 	}
 	defer secret.Wipe(value)
 	created, err := vault.Put(context.Background(), ref, value, opts)
@@ -595,11 +617,12 @@ func runLocalGet(p config.Paths, spec source.Spec, ref, format string, reveal bo
 // so an agent only has to understand one list/get format (design §17.4).
 func localEntry(m local.Meta) meta.Entry {
 	entryType := "local"
-	if m.Type == "login" {
-		entryType = "login"
+	if m.Type == "login" || m.Type == "ssh" {
+		entryType = m.Type
 	}
 	return meta.Entry{
 		Username: m.Username, URL: m.URL,
+		Host: m.Host, Port: m.Port, SSHAuth: m.SSHAuth, Fingerprint: m.Fingerprint,
 		Ref:              m.Ref,
 		Name:             m.Ref,
 		Description:      m.Description,
@@ -749,7 +772,7 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 	defer vault.Close()
 
 	req := &exec.Request{
-		DryRun:  opts.DryRun,
+		DryRun: opts.DryRun, SSHRef: opts.SSHRef,
 		EnvRefs: opts.EnvRefs, PassNames: opts.PassNames, StdinRef: opts.StdinRef, LoginRef: opts.LoginRef,
 		FdRefs: opts.FdRefs, FdTemplate: opts.FdTemplate, FdRaw: opts.FdRaw,
 		AllowArgv: opts.AllowArgv, Argv: opts.Argv,
@@ -765,9 +788,22 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 			if ref == opts.LoginRef && m.Type != "login" {
 				return fatalfTo(opts.Stderr, exitcode.InjectionInvalid, "--stdin-login requires a login item")
 			}
-			req.Refs[ref] = localExecRef(m)
+			rr := localExecRef(m)
+			if ref == opts.SSHRef {
+				if m.Type != "ssh" {
+					return fatalfTo(opts.Stderr, exitcode.InjectionInvalid, "--ssh requires an ssh item")
+				}
+				rr.SSHAuth = m.SSHAuth
+				self, err := os.Executable()
+				if err == nil {
+					req.SSHAskpassCommand = []string{self, "__ssh-askpass"}
+				} else if m.SSHAuth == "password" {
+					return fatalfTo(opts.Stderr, exitcode.CannotStart, "could not locate keyref for SSH askpass")
+				}
+			}
+			req.Refs[ref] = rr
 		case errors.Is(err, local.ErrNotFound):
-			if opts.DryRun || ref == opts.LoginRef {
+			if opts.DryRun || ref == opts.LoginRef || ref == opts.SSHRef {
 				return fatalfTo(opts.Stderr, exitcode.UnknownRef, "unknown ref %q in source %q", ref, spec.Name)
 			}
 			// An unknown ref still needs a policy for the pass; it
@@ -790,7 +826,27 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 		}
 		var err error
 		base, field, isField := exec.SplitRefField(ref)
-		if ref == opts.LoginRef || isField {
+		if ref == opts.SSHRef {
+			err = vault.UseSSH(context.Background(), ref, func(cred local.SSHCredential) error {
+				rr := req.Refs[ref]
+				rr.SSHAuth = cred.Auth
+				if len(cred.Passphrase) > 0 {
+					rr.SSHPassphrase, err = secret.NewPlaintextFromBytes(cred.Passphrase)
+					if err != nil {
+						return err
+					}
+				}
+				if cred.Username != "" {
+					username := []byte(cred.Username)
+					defer secret.Wipe(username)
+					rr.Username, err = secret.NewPlaintextFromBytes(username)
+					if err != nil {
+						return err
+					}
+				}
+				return resolve(cred.Secret)
+			})
+		} else if ref == opts.LoginRef || isField {
 			err = vault.UseLogin(context.Background(), base, func(username, value []byte) error {
 				selected, other := value, username
 				if field == "username" {
@@ -810,6 +866,9 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 		case errors.Is(err, local.ErrNotFound):
 			fmt.Fprintf(opts.Stderr, "keyref: unknown ref %q in source %q\n", ref, spec.Name)
 			return nil, exitcode.UnknownRef, "unknown-ref"
+		case errors.Is(err, local.ErrNotSSH):
+			fmt.Fprintln(opts.Stderr, "keyref: --ssh requires an ssh item")
+			return nil, exitcode.InjectionInvalid, "ssh-fields"
 		case errors.Is(err, local.ErrNotLogin):
 			if ref == opts.LoginRef {
 				fmt.Fprintln(opts.Stderr, "keyref: --stdin-login requires a login item")

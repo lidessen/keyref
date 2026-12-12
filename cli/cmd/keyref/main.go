@@ -127,6 +127,17 @@ func dispatch(cmd string, args []string) int {
 		return cmdLock(args)
 	case "unlock":
 		return cmdUnlock(args)
+	case "__ssh-askpass":
+		var prompt string
+		if len(args) > 0 {
+			prompt = args[0]
+		}
+		if err := exec.RunSSHAskpassClient(os.Stdout, os.LookupEnv, prompt); err != nil {
+			return 1
+		}
+		return 0
+	case "ssh":
+		return cmdSSH(args)
 	case "exec":
 		return cmdExec(args)
 	case "doctor":
@@ -153,7 +164,7 @@ func usage(w *os.File) {
 
 commands:
   init [--vault NAME]     create the local vault (key goes to the OS keyring)
-  set <ref> [--expect-command CMD] [--vault NAME]
+  set <ref> [--type secret|login|ssh] [--expect-command CMD] [--vault NAME]
                           store stdin in the selected or only writable vault
   import-env              import selected variables into a local vault
   get <ref> [--format text|json | --reveal]
@@ -163,6 +174,7 @@ commands:
                           rename a local entry without overwriting another
   delete <ref>            delete an entry from a local or remote source
   list [--type TYPE] [--url HOST] [--format json]  list entries across configured vaults
+  ssh <ref> [--dry-run] [-- <cmd...>]  connect using a local SSH credential
   exec [flags] -- <argv>  run a command with injected secrets
   doctor [--json]         diagnose the selected vault without changing it
   source <list|default|add|remove>
@@ -200,6 +212,7 @@ sources:
   "list" and masked "get" read it without decrypting the secret.
 
 exec flags:
+  --ssh REF                 use a local SSH credential via agent or askpass
   --dry-run                 check metadata and policy without starting a child
   --env NAME=REF            inject the secret as an environment variable
   --pass NAME               forward NAME from the caller environment
@@ -525,6 +538,18 @@ func printEntry(e *meta.Entry, format string) int {
 	if e.URL != "" {
 		fmt.Printf("url: %s\n", e.URL)
 	}
+	if e.SSHAuth != "" {
+		fmt.Printf("ssh auth: %s\n", e.SSHAuth)
+	}
+	if e.Host != "" {
+		fmt.Printf("host: %s\n", e.Host)
+	}
+	if e.Port > 0 {
+		fmt.Printf("port: %d\n", e.Port)
+	}
+	if e.Fingerprint != "" {
+		fmt.Printf("fingerprint: %s\n", e.Fingerprint)
+	}
 	if len(e.ExpectedCommands) > 0 {
 		fmt.Printf("expected commands: %q\n", e.ExpectedCommands)
 	}
@@ -830,6 +855,7 @@ func cmdExec(args []string) int {
 	passes := multiFlag{}
 	fs.Var(&passes, "pass", "NAME forward a caller environment variable (repeatable)")
 	stdinRef := fs.String("stdin", "", "REF written to the child's stdin")
+	sshRef := fs.String("ssh", "", "REF of a local SSH credential")
 	loginRefs := multiFlag{}
 	fs.Var(&loginRefs, "stdin-login", "REF whose username and value are written as two stdin lines")
 	fds := multiFlag{}
@@ -873,7 +899,7 @@ func cmdExec(args []string) int {
 		parsedReplies = append(parsedReplies, rp)
 	}
 	return runExecCore(execOptions{
-		EnvRefs: envs, PassNames: passes, StdinRef: *stdinRef, LoginRef: loginRef,
+		EnvRefs: envs, PassNames: passes, StdinRef: *stdinRef, LoginRef: loginRef, SSHRef: *sshRef,
 		FdRefs: fds, FdTemplate: *fdTemplate, FdRaw: *fdRaw,
 		AllowArgv: *allowArgv, Pty: *pty, Replies: parsedReplies,
 		DryRun:  *dryRun,
@@ -894,6 +920,7 @@ type execOptions struct {
 	PassNames  []string
 	StdinRef   string
 	LoginRef   string
+	SSHRef     string
 	FdRefs     []string
 	FdTemplate string
 	FdRaw      bool
@@ -944,6 +971,9 @@ func runExecCore(opts execOptions) int {
 		if err != nil {
 			return fatalfTo(opts.Stderr, 1, "%v", err)
 		}
+	}
+	if opts.SSHRef != "" && spec.Kind != source.KindLocal {
+		return fatalfTo(opts.Stderr, 2, "SSH credentials are supported on local vaults")
 	}
 	if err := spec.CheckOperation("exec"); err != nil {
 		return fatalfTo(opts.Stderr, 2, "%v", err)

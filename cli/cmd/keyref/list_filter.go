@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/meta"
@@ -43,6 +44,12 @@ func filterEntries(entries []meta.Entry, filter listFilter) []meta.Entry {
 		}
 		if filter.URL != "" {
 			entryHost, entryPort, ok := listHost(e.URL)
+			if e.URL == "" && e.Host != "" {
+				entryHost, ok = strings.TrimSuffix(strings.TrimPrefix(e.Host, "["), "]"), true
+				if e.Port > 0 {
+					entryPort = strconv.Itoa(e.Port)
+				}
+			}
 			if !ok || !strings.EqualFold(host, entryHost) || (port != "" && port != entryPort) {
 				continue
 			}
