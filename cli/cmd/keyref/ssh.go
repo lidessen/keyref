@@ -158,14 +158,23 @@ func cmdSSH(args []string) int {
 	sourceName := fs.String("vault", "", "local vault to operate on")
 	dryRun := fs.Bool("dry-run", false, "check policy without resolving secret values or starting SSH")
 	const usage = "usage: keyref ssh [--vault NAME] [--dry-run] <ref> [-- <remote-cmd...>]"
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), usage)
-		fs.PrintDefaults()
-	}
 	var remoteArgs []string
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, remoteArgs = args[:i], args[i+1:]
 	}
+	setCommandUsage(fs, commandHelp{
+		args:    "<ref> [--vault NAME] [--dry-run] [-- <remote-cmd...>]",
+		summary: "Connect to the host and username stored in a local SSH item. Omit the remote command for an interactive session.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME"}},
+			{"Execution", []string{"dry-run"}},
+		},
+		examples: []string{
+			"keyref ssh prod",
+			"keyref ssh prod --dry-run",
+			"keyref ssh prod -- ls --help",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {

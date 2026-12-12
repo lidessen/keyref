@@ -189,13 +189,33 @@ func cmdSource(args []string) int {
 	if len(args) == 0 {
 		return fatalf(2, "usage: keyref source <list|default|add|remove>")
 	}
-	p := mustPaths()
+	if args[0] != "add" {
+		name, helpArgs := "source", args
+		doc := commandHelp{
+			args: "<list|default|add|remove>", summary: "Show or configure credential sources.",
+			examples: []string{"keyref source list", "keyref source add team", "keyref source default team"},
+		}
+		switch args[0] {
+		case "list":
+			name, helpArgs = "source list", args[1:]
+			doc = commandHelp{summary: "List configured sources.", examples: []string{"keyref source list"}}
+		case "default":
+			name, helpArgs = "source default", args[1:]
+			doc = commandHelp{args: "[NAME]", summary: "Show the current default source or set it to NAME.", examples: []string{"keyref source default", "keyref source default local"}}
+		case "remove":
+			name, helpArgs = "source remove", args[1:]
+			doc = commandHelp{args: "NAME", summary: "Remove a source from the configuration and keep its vault file.", examples: []string{"keyref source remove team"}}
+		}
+		if showCommandHelp(flag.NewFlagSet(name, flag.ContinueOnError), helpArgs, doc) {
+			return 0
+		}
+	}
 	switch args[0] {
 	case "list":
 		if len(args) != 1 {
 			return fatalf(2, "usage: keyref source list")
 		}
-		cfg, err := source.Load(p)
+		cfg, err := source.Load(mustPaths())
 		if err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -213,7 +233,7 @@ func cmdSource(args []string) int {
 		return 0
 	case "default":
 		if len(args) == 1 {
-			spec, err := resolveSource(p, "")
+			spec, err := resolveSource(mustPaths(), "")
 			if err != nil {
 				return fatalf(1, "%v", err)
 			}
@@ -223,7 +243,7 @@ func cmdSource(args []string) int {
 		if len(args) != 2 {
 			return fatalf(2, "usage: keyref source default [NAME]")
 		}
-		if err := source.SetDefault(p, args[1]); err != nil {
+		if err := source.SetDefault(mustPaths(), args[1]); err != nil {
 			return fatalf(1, "%v", err)
 		}
 		fmt.Println(args[1])
@@ -232,6 +252,12 @@ func cmdSource(args []string) int {
 		fs := flag.NewFlagSet("source add", flag.ContinueOnError)
 		path := fs.String("path", "", "absolute path of the new local vault")
 		prepareHelp(fs, args[1:])
+		setCommandUsage(fs, commandHelp{
+			args:     "NAME [--path /absolute/vault.db]",
+			summary:  "Register a local source. Use keyref init --vault NAME to create its vault.",
+			groups:   []flagGroup{{"Vault", []string{"path PATH"}}},
+			examples: []string{"keyref source add team", "keyref source add team --path /path/to/team/vault.db"},
+		})
 		rest, err := parseArgs(fs, args[1:])
 		if err != nil {
 			return parseExit(err)
@@ -239,7 +265,7 @@ func cmdSource(args []string) int {
 		if len(rest) != 1 {
 			return fatalf(2, "usage: keyref source add NAME [--path /absolute/vault.db]")
 		}
-		spec, err := source.Add(p, rest[0], *path)
+		spec, err := source.Add(mustPaths(), rest[0], *path)
 		if err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -250,7 +276,7 @@ func cmdSource(args []string) int {
 		if len(args) != 2 {
 			return fatalf(2, "usage: keyref source remove NAME")
 		}
-		if err := source.Remove(p, args[1]); err != nil {
+		if err := source.Remove(mustPaths(), args[1]); err != nil {
 			return fatalf(1, "%v", err)
 		}
 		fmt.Fprintf(os.Stderr, "keyref: source %q removed; its vault file was left in place\n", args[1])
@@ -265,6 +291,17 @@ func cmdSource(args []string) int {
 func cmdInit(args []string) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to operate on")
+	setCommandUsage(fs, commandHelp{
+		args:    "[--vault NAME]",
+		summary: "Create an encrypted local vault. The master key is stored in the OS keyring unless supplied through KEYREF_LOCAL_MASTER.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref init",
+			"keyref init --vault team",
+		},
+	})
 	prepareHelp(fs, args)
 	if _, err := parseArgs(fs, args); err != nil {
 		return parseExit(err)
@@ -313,13 +350,30 @@ func cmdSet(args []string) int {
 	loginURL := fs.String("url", "", "login URL (requires --username)")
 	fs.Var(&expectedCommands, "expect-command", "name an expected local consumer command for warnings (repeatable)")
 	fs.Var(&allowHosts, "allow-host", "allow hosts of HTTP(S) URLs passed in argv (repeatable)")
+	setCommandUsage(fs, commandHelp{
+		args:    "<ref> [flags]",
+		summary: "Store a credential from stdin or an SSH private key file.\nStore a username + password pair as ONE --type login item (do not split into two secrets).\nStore an SSH password or private key as ONE --type ssh item.",
+		groups: []flagGroup{
+			{"Entry type & fields", []string{"type secret|login|ssh", "username USER", "url URL", "auth password|key", "host HOST", "port PORT", "key-file PATH"}},
+			{"Input", []string{"raw"}},
+			{"Execution policy", []string{"description TEXT", "expect-command CMD", "allow-host HOST", "allow-argv"}},
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref set openai-api-key < api-key-file",
+			"keyref set acme --type login --username USER --url https://example.com < password-file",
+			"keyref set acme --type login",
+			"keyref set prod --type ssh --auth password --host prod.example.com --username deploy < password-file",
+			"keyref set prod --type ssh --auth key --host prod.example.com --username deploy --key-file ~/.ssh/id_ed25519",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
 		return parseExit(err)
 	}
 	if len(rest) != 1 {
-		return fatalf(2, "usage: keyref set <ref> [--raw] [--description TEXT] [--allow-host HOST] [--expect-command CMD] [--allow-argv] [--username USER] [--url URL] [--vault NAME]  (the secret is read from stdin)")
+		return fatalf(2, "usage: keyref set <ref> [flags] (see keyref set --help)")
 	}
 	ref := rest[0]
 	if !local.ValidRef(ref) {
@@ -350,7 +404,7 @@ func cmdSet(args []string) int {
 	}
 	if *entryType == "login" && opts.Username == nil {
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return fatalf(2, "--type login requires --username when stdin is not a terminal")
+			return fatalf(2, "--type login requires --username when stdin is not a terminal (example: keyref set <ref> --type login --username USER < password-file)")
 		}
 		fmt.Fprint(os.Stderr, "username: ")
 		name, err := readTerminalLine(os.Stdin)
@@ -360,7 +414,7 @@ func cmdSet(args []string) int {
 		opts.Username = &name
 	}
 	if opts.Username == nil && *loginURL != "" {
-		return fatalf(2, "--url requires --username")
+		return fatalf(2, "--url requires --username (example: keyref set <ref> --type login --username USER --url URL)")
 	}
 	p := mustPaths()
 	if isSSH {
@@ -415,6 +469,11 @@ func cmdSet(args []string) int {
 	if err != nil {
 		return fatalf(1, "could not store %q: %v", ref, err)
 	}
+	if *entryType == "" && !visited["type"] && opts.Username == nil {
+		if tip := plainSecretSetTip(ref); tip != "" {
+			fmt.Fprintln(os.Stderr, "keyref: "+tip)
+		}
+	}
 	if len(value) < 8 {
 		fmt.Fprintf(os.Stderr, "keyref: warning: the secret is %d bytes long; values shorter than 8 bytes are redacted less reliably\n", len(value))
 	}
@@ -426,15 +485,39 @@ func cmdSet(args []string) int {
 	return 0
 }
 
+func plainSecretSetTip(ref string) string {
+	// More specific SSH suffixes must win over the generic password suffixes.
+	sshTip := "tip: store SSH credentials as one ssh item: keyref set " + ref + " --type ssh --auth key|password --host HOST --username USER"
+	if ref == "private-key" || ref == "ssh-key" {
+		return sshTip
+	}
+	for _, suffix := range []string{"-ssh-key", "-ssh-pass", "-ssh-password", "-private-key", "-id-rsa", "-id-ed25519"} {
+		if base, ok := strings.CutSuffix(ref, suffix); ok && base != "" {
+			return sshTip
+		}
+	}
+	for _, suffix := range []string{"-username", "-user", "-login", "-email", "-account", "-password", "-pass", "-passwd", "-pwd"} {
+		if base, ok := strings.CutSuffix(ref, suffix); ok && base != "" {
+			return "tip: store username+password pairs as one login item instead of splitting them: keyref set " + base + " --type login --username USER [--url URL]"
+		}
+	}
+	return ""
+}
+
 func cmdRename(args []string) int {
 	fs := flag.NewFlagSet("rename", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "local vault to operate on")
 	const usage = "usage: keyref rename <old-ref> <new-ref> [--vault NAME]"
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), usage)
-		fmt.Fprintln(fs.Output(), "Rename an entry in one local vault. The destination must be unused.")
-		fs.PrintDefaults()
-	}
+	setCommandUsage(fs, commandHelp{
+		args:    "<old-ref> <new-ref> [--vault NAME]",
+		summary: "Rename an entry in one local vault. The destination must be unused.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref rename old-api-key new-api-key --vault local",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -480,6 +563,16 @@ func cmdRename(args []string) int {
 func cmdDelete(args []string) int {
 	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to operate on")
+	setCommandUsage(fs, commandHelp{
+		args:    "<ref> [--vault NAME]",
+		summary: "Delete an entry from a local or remote vault.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref delete old-api-key --vault local",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {

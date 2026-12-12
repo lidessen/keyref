@@ -265,6 +265,18 @@ func cmdDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "print JSON")
 	vault := fs.String("vault", "", "vault to inspect")
+	setCommandUsage(fs, commandHelp{
+		args:    "[--vault NAME] [--json]",
+		summary: "Diagnose the selected vault without changing it.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME"}},
+			{"Output", []string{"json"}},
+		},
+		examples: []string{
+			"keyref doctor",
+			"keyref doctor --vault local --json",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {

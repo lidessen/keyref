@@ -15,6 +15,11 @@ import (
 func cmdUpdate(args []string) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	check := fs.Bool("check", false, "report the latest stable release without installing it")
+	setCommandUsage(fs, commandHelp{
+		args: "[--check]", summary: "Check for or install the latest stable Keyref release.",
+		groups:   []flagGroup{{"Release", []string{"check"}}},
+		examples: []string{"keyref update --check", "keyref update"},
+	})
 	prepareHelp(fs, args)
 	if err := fs.Parse(args); err != nil {
 		return parseExit(err)

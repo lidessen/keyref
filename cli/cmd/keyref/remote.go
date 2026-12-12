@@ -155,7 +155,50 @@ func cmdRemote(args []string) int {
 	if len(args) == 0 {
 		return fatalf(2, "usage: keyref remote <login|logout|status|list|get|set|delete|exec>")
 	}
+	if (args[0] == "--help" || args[0] == "-h") && showCommandHelp(flag.NewFlagSet("remote", flag.ContinueOnError), args, commandHelp{
+		args:     "<login|logout|status|list|get|set|delete|exec>",
+		summary:  "Use a GitHub-authenticated account vault.",
+		examples: []string{"keyref remote login", "keyref remote list"},
+	}) {
+		return 0
+	}
 	cmd, args := args[0], args[1:]
+	fs := flag.NewFlagSet("remote "+cmd, flag.ContinueOnError)
+	var doc commandHelp
+	var reveal, raw bool
+	var envs multiFlag
+	switch cmd {
+	case "status":
+		doc = commandHelp{summary: "Report remote vault session status.", examples: []string{"keyref remote status"}}
+	case "logout":
+		doc = commandHelp{summary: "End the remote vault session.", examples: []string{"keyref remote logout"}}
+	case "list":
+		doc = commandHelp{summary: "List remote refs and masks.", examples: []string{"keyref remote list"}}
+	case "delete":
+		doc = commandHelp{args: "REF", summary: "Delete a remote vault entry.", examples: []string{"keyref remote delete old-token"}}
+	case "get":
+		fs.BoolVar(&reveal, "reveal", false, "write raw bytes after terminal confirmation")
+		doc = commandHelp{
+			args: "REF [--reveal]", summary: "Show masked metadata for a remote vault entry.",
+			groups: []flagGroup{{"Output", []string{"reveal"}}}, examples: []string{"keyref remote get github-token"},
+		}
+	case "set":
+		fs.BoolVar(&raw, "raw", false, "keep input bytes unchanged")
+		doc = commandHelp{
+			args: "[--raw] REF", summary: "Store a single secret from stdin in the remote vault.",
+			groups: []flagGroup{{"Input", []string{"raw"}}}, examples: []string{"keyref remote set github-token < token-file"},
+		}
+	case "exec":
+		fs.Var(&envs, "env", "inject a remote secret as an environment variable (repeatable)")
+		doc = commandHelp{
+			args: "--env NAME=REF -- COMMAND", summary: "Inject remote credentials after confirmation on the controlling terminal.",
+			groups:   []flagGroup{{"Injection", []string{"env NAME=REF"}}},
+			examples: []string{"keyref remote exec --env GH_TOKEN=github-token -- gh api user --jq .login"},
+		}
+	}
+	if doc.summary != "" && showCommandHelp(fs, args, doc) {
+		return 0
+	}
 	switch cmd {
 	case "login":
 		return cmdRemoteLogin(args)
@@ -212,9 +255,6 @@ func cmdRemote(args []string) int {
 		}
 		return 0
 	case "get":
-		fs := flag.NewFlagSet("remote get", flag.ContinueOnError)
-		reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation")
-		prepareHelp(fs, args)
 		rest, err := parseArgs(fs, args)
 		if err != nil {
 			return parseExit(err)
@@ -222,7 +262,7 @@ func cmdRemote(args []string) int {
 		if len(rest) != 1 || !local.ValidRef(rest[0]) {
 			return fatalf(2, "usage: keyref remote get [--reveal] REF")
 		}
-		return c.get(ctx, rest[0], "", *reveal)
+		return c.get(ctx, rest[0], "", reveal)
 	case "delete":
 		if len(args) != 1 || !local.ValidRef(args[0]) {
 			return fatalf(2, "expected one valid ref")
@@ -233,9 +273,23 @@ func cmdRemote(args []string) int {
 		}
 		return 0
 	case "set":
-		return c.set(ctx, args)
+		if err := fs.Parse(args); err != nil {
+			return parseExit(err)
+		}
+		if fs.NArg() != 1 || !local.ValidRef(fs.Arg(0)) {
+			return fatalf(2, "usage: keyref remote set [--raw] REF")
+		}
+		return c.putFromStdin(ctx, fs.Arg(0), raw, "")
 	case "exec":
-		return c.execute(ctx, args)
+		if err := fs.Parse(args); err != nil {
+			return parseExit(err)
+		}
+		if fs.NArg() == 0 || len(envs) == 0 {
+			return fatalf(2, "usage: keyref remote exec --env NAME=REF -- COMMAND")
+		}
+		return c.runExec(ctx, execOptions{
+			EnvRefs: envs, Argv: fs.Args(), Stdout: os.Stdout, Stderr: os.Stderr,
+		})
 	default:
 		return fatalf(2, "unknown remote command")
 	}
@@ -244,13 +298,14 @@ func cmdRemote(args []string) int {
 func cmdRemoteLogin(args []string) int {
 	fs := flag.NewFlagSet("remote login", flag.ContinueOnError)
 	const usage = "usage: keyref remote login [ORIGIN] [--default] [--open] [--force]"
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), usage)
-		fs.PrintDefaults()
-	}
 	makeDefault := fs.Bool("default", false, "select remote as the default vault after signing in")
 	openBrowser := fs.Bool("open", false, "open the GitHub device verification page")
 	force := fs.Bool("force", false, "start a new sign-in even if the current session is active")
+	setCommandUsage(fs, commandHelp{
+		args: "[ORIGIN] [flags]", summary: "Sign in to a remote vault with GitHub device authorization.",
+		groups:   []flagGroup{{"Sign-in", []string{"default", "open", "force"}}},
+		examples: []string{"keyref remote login --open", "keyref remote login https://vault.example.com"},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -589,18 +644,6 @@ func (c *remoteClient) openValue(item remote.Item) ([]byte, error) {
 	return crypto.OpenBlob(key, remote.ItemAAD(item.ID, "value"), item.Value)
 }
 
-func (c *remoteClient) set(ctx context.Context, args []string) int {
-	fs := flag.NewFlagSet("remote set", flag.ContinueOnError)
-	raw := fs.Bool("raw", false, "keep input bytes unchanged")
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
-	}
-	if fs.NArg() != 1 || !local.ValidRef(fs.Arg(0)) {
-		return fatalf(2, "usage: keyref remote set [--raw] REF")
-	}
-	return c.putFromStdin(ctx, fs.Arg(0), *raw, "")
-}
-
 func (c *remoteClient) putFromStdin(ctx context.Context, ref string, raw bool, description string) int {
 	value, err := readLocalSecret(os.Stdin, raw)
 	defer clear(value)
@@ -626,21 +669,6 @@ func (c *remoteClient) putFromStdin(ctx context.Context, ref string, raw bool, d
 		return remoteFail(err)
 	}
 	return 0
-}
-
-func (c *remoteClient) execute(ctx context.Context, args []string) int {
-	fs := flag.NewFlagSet("remote exec", flag.ContinueOnError)
-	var envs multiFlag
-	fs.Var(&envs, "env", "NAME=REF inject a remote secret")
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
-	}
-	if fs.NArg() == 0 || len(envs) == 0 {
-		return fatalf(2, "usage: keyref remote exec --env NAME=REF -- COMMAND")
-	}
-	return c.runExec(ctx, execOptions{
-		EnvRefs: envs, Argv: fs.Args(), Stdout: os.Stdout, Stderr: os.Stderr,
-	})
 }
 
 func runRemoteExec(p config.Paths, opts execOptions) int {

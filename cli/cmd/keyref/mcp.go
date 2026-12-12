@@ -87,13 +87,17 @@ type mcpTool struct {
 
 const refNotSecret = "Pass keyref refs (e.g. \"openai-prod\"); NEVER pass secret values, keys or tokens — keyref resolves refs against the vault itself."
 
+const mcpCredentialTypes = "Credential types include local (a single API key, token, or secret), login (username and password stored as one item), and ssh (an SSH private key or password stored with its connection metadata)."
+const mcpDiscovery = "Discover entries with list before calling exec. Optionally filter by type or url."
+const mcpInjection = "For a login item, use REF.username and REF.password individually in env or stdin_ref, or use {{keyref:REF.username}} and {{keyref:REF.password}} in argv (requires allow_argv and item policy). For a local SSH item, pass ssh_ref to use an ephemeral ssh-agent or askpass broker."
+
 func mcpTools() []mcpTool {
 	return []mcpTool{
 		{
 			Name: "list",
 			Description: "List the items of the selected source with masked metadata and any expected consumer commands for local items. " +
-				refNotSecret + " Use a returned ref with get or exec.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","description":"filter by entry type"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
+				mcpCredentialTypes + " " + mcpDiscovery + " " + refNotSecret,
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","description":"filter by reported entry type, such as local, login, or ssh"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
 		},
 		{
 			Name: "get",
@@ -103,14 +107,14 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name: "exec",
-			Description: "Run a command with secrets injected. Equivalent to `keyref exec`: put {{keyref:REF}} placeholders where secrets belong in argv " +
-				"(requires allow_argv and the item policy), bind environment variables to refs with env (NAME → REF), pass one ref via stdin_ref, or inject a local SSH credential via ssh_ref using an ephemeral agent or askpass. " +
+			Description: "Run a command with credentials injected. Bind env variables to refs, pass a ref via stdin_ref, or use {{keyref:REF}} in argv with allow_argv and item policy. " +
+				mcpDiscovery + " " + mcpInjection + " " +
 				"Child stdout/stderr are returned REDACTED together with the exit code. " +
 				refNotSecret,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"argv":{"type":"array","items":{"type":"string"},"description":"command and arguments; may contain {{keyref:REF}} placeholders"},` +
-				`"env":{"type":"object","additionalProperties":{"type":"string"},"description":"environment variable name → item ref"},` +
-				`"stdin_ref":{"type":"string","description":"item ref written to the child's stdin"},` +
+				`"env":{"type":"object","additionalProperties":{"type":"string"},"description":"environment variable name to item ref or login field selector"},` +
+				`"stdin_ref":{"type":"string","description":"item ref or login field selector written to the child's stdin"},` +
 				`"ssh_ref":{"type":"string","description":"local SSH credential ref injected via an ephemeral agent or askpass without exposing the secret"},` +
 				`"allow_argv":{"type":"boolean","description":"allow {{keyref:REF}} placeholders in argv (also needs the item's allowArgv policy)"},` +
 				`"timeout":{"type":"number","description":"approval wait timeout in seconds (approval items, default 120)"}` +
@@ -212,7 +216,7 @@ func (s *mcpServer) dispatch(method string, params json.RawMessage) (any, *mcpEr
 			"protocolVersion": protoVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "keyref", "version": version},
-			"instructions":    refNotSecret,
+			"instructions":    refNotSecret + " " + mcpCredentialTypes + " " + mcpDiscovery + " " + mcpInjection,
 		}, nil
 	case "notifications/initialized", "initialized":
 		return nil, &mcpError{Code: errInvalidReq, Message: "notifications must not carry an id"}
@@ -520,9 +524,16 @@ func approvalTimeoutFromSeconds(secs float64) time.Duration {
 func cmdMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to serve")
-	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: keyref mcp [--vault NAME]\n\nServe the selected vault over stdio as an MCP JSON-RPC 2.0 server\n(tools: list, get, exec — pass refs, never secrets).\n")
-	}
+	setCommandUsage(fs, commandHelp{
+		args:    "[--vault NAME]",
+		summary: "Serve list, get, and exec over stdio as an MCP JSON-RPC server. The selected vault stays fixed for the session. Pass refs only.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref mcp --vault local",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {

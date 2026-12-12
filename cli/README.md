@@ -2,6 +2,8 @@
 
 The command line for AI agents. The binary is called `keyref`.
 
+Run `keyref <command> --help` for grouped flags and examples. The [Keyref Agent Skill](../skills/keyref/SKILL.md) covers choosing a credential type, finding refs, and injecting credentials with the CLI or MCP.
+
 A **source** is a place where Keyref stores credentials. The CLI supports offline local vaults, a GitHub account vault, and the frozen paired owner vault.
 
 On the paired vault the stdout never contains secret plaintext. `keyref get --reveal` supports local and remote sources and requires confirmation on the controlling terminal.

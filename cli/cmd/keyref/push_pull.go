@@ -27,14 +27,23 @@ func cmdTransfer(command string, args []string) int {
 	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	prepareHelp(fs, args)
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "usage: keyref %s [--all] [--%s NAME] [--overwrite] [--dry-run] [REF...]\n", command, sourceFlag)
-		fs.PrintDefaults()
-	}
 	all := fs.Bool("all", false, "select all entries in the source vault")
 	name := fs.String(sourceFlag, "local", "name of the local vault")
 	overwrite := fs.Bool("overwrite", false, "replace existing destination entries")
 	dryRun := fs.Bool("dry-run", false, "show the plan using metadata only")
+	helpSummary := "Copy entries from the signed-in remote vault to a local vault."
+	if push {
+		helpSummary = "Copy entries from a local vault to the signed-in remote vault."
+	}
+	setCommandUsage(fs, commandHelp{
+		args:    "[flags] (--all | REF...)",
+		summary: helpSummary,
+		groups:  []flagGroup{{"Transfer", []string{"all", sourceFlag + " NAME", "overwrite", "dry-run"}}},
+		examples: []string{
+			"keyref " + command + " --" + sourceFlag + " local --dry-run github-token",
+			"keyref " + command + " --" + sourceFlag + " local --all",
+		},
+	})
 	refs, err := parseArgs(fs, args)
 	if err != nil {
 		return parseExit(err)

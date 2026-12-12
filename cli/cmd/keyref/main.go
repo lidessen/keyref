@@ -147,6 +147,11 @@ func dispatch(cmd string, args []string) int {
 	case "update":
 		return cmdUpdate(args)
 	case "version", "-v", "--version":
+		if showCommandHelp(flag.NewFlagSet("version", flag.ContinueOnError), args, commandHelp{
+			summary: "Print the installed Keyref version.", examples: []string{"keyref version", "keyref --version"},
+		}) {
+			return 0
+		}
 		fmt.Println("keyref", version)
 		return 0
 	case "help", "-h", "--help":
@@ -162,82 +167,36 @@ func dispatch(cmd string, args []string) int {
 func usage(w *os.File) {
 	fmt.Fprint(w, `usage: keyref <command> [args]
 
-commands:
-  init [--vault NAME]     create the local vault (key goes to the OS keyring)
-  set <ref> [--type secret|login|ssh] [--expect-command CMD] [--vault NAME]
-                          store stdin in the selected or only writable vault
-  import-env              import selected variables into a local vault
-  get <ref> [--format text|json | --reveal]
-                          show masked metadata; --reveal writes raw bytes
-                          after terminal confirmation (local and remote sources)
-  rename <old-ref> <new-ref> [--vault NAME]
-                          rename a local entry without overwriting another
-  delete <ref>            delete an entry from a local or remote source
-  list [--type TYPE] [--url HOST] [--format json]  list entries across configured vaults
-  ssh <ref> [--dry-run] [-- <cmd...>]  connect using a local SSH credential
-  exec [flags] -- <argv>  run a command with injected secrets
-  doctor [--json]         diagnose the selected vault without changing it
-  source <list|default|add|remove>
-                          show or configure credential sources
-  remote <login|logout|status|list|get|set|delete|exec>
-                          use a GitHub-authenticated remote vault
-  push [--all] [--from NAME] [--overwrite] [--dry-run] [REF...]
-                          copy entries from a local vault to the remote vault
-  pull [--all] [--to NAME] [--overwrite] [--dry-run] [REF...]
-                          copy entries from the remote vault to a local vault
-  server [set <origin>]   show or set the sync-server origin
-  pair [--name <label>]   pair with the iOS vault (QR code + fingerprint)
-                            --kind decider pairs an auto-approval delegate
-  session                 establish or refresh the server session
-  sync                    pull authorized ciphertext changes
-  status [--vault NAME] [--all]
-                          report vault and session status
-  lock | unlock           block or restore key unwrapping
-  mcp                     serve list/get/exec over stdio as MCP JSON-RPC
-  decider run             auto-approve SMS consumptions inside the owner's
-                            delegation policy (design v0.8 §14.8)
-  update [--check]        install or check for the latest stable CLI release
-  version                 print the version (also --version)
+credential types:
+  secret (default)      single API key, token, or secret value
+  login                 username + password pair stored as ONE item (never split into two)
+  ssh                   SSH password or private key (+ host, username, port) stored as ONE item
+
+core commands:
+  set, get, list, ssh, exec, import-env, rename, delete
+
+vaults & tools:
+  init, status, doctor, lock, unlock, source, remote, push, pull, mcp, update, version
+
+paired vault (iOS):
+  pair, session, sync, server, decider
 
 sources:
-  local                   the standalone offline vault (the default)
-  sync                    the paired iOS vault (read-only for the CLI)
-  remote                  the signed-in GitHub account vault
-  --vault NAME or KEYREF_SOURCE selects one vault. By default, list reads
-  all configured sources and set needs an explicit choice if several are writable.
-  For other source-aware commands, "keyref source default NAME" persists
-  the default. The local master key
-  lives in the OS keyring; KEYREF_LOCAL_MASTER (32 random bytes, standard
-  base64) overrides it for headless use. Vaults store encrypted meta;
-  "list" and masked "get" read it without decrypting the secret.
+  local                 offline vault (default; supports all credential types)
+  remote                signed-in GitHub account vault
+  sync                  paired iOS vault (read-only for the CLI)
+  Select with --vault NAME or KEYREF_SOURCE. List discovers across vaults by
+  default. Set requires a selection when several writable vaults are available.
+  Use keyref source default NAME to save a default for other commands.
 
-exec flags:
-  --ssh REF                 use a local SSH credential via agent or askpass
-  --dry-run                 check metadata and policy without starting a child
-  --env NAME=REF            inject the secret as an environment variable
-  --pass NAME               forward NAME from the caller environment
-  --stdin REF               write the secret to the child's stdin
-  --stdin-login REF         write a login item's username and value as two
-                            stdin lines to an absolute command explicitly
-                            allowed by the item
-  --fd N=REF --fd-template T | --fd-raw
-                            write the (rendered) secret to fd N
-  --allow-argv              allow {{keyref:REF}} placeholders in argv;
-                            injected args are visible to ps / Activity Monitor
-  --pty                     run the child on a pty owned by keyref
-  --reply REGEX=REF         type REF into the pty input when REGEX matches
-                            the pre-redaction output (needs --pty; the item
-                            must be sensitivity=approval)
-  --timeout SECONDS         approval wait timeout (default 120, max 120)
+examples:
+  keyref set github-token < token-file
+  keyref set acme --type login --username USER < password-file
+  keyref set prod --type ssh --auth key --host prod.example.com --username deploy --key-file ~/.ssh/id_ed25519
+  keyref exec --env ACME_USER=acme.username --env ACME_PASSWORD=acme.password -- acme-cli sync
+  keyref ssh prod
 
-  REF is an item ref. --env, --stdin and --fd also accept sms:<message_id>:
-                            inject a verification code's SMS body once, after
-                            Face ID approval. Always approved (no standard
-                            tier), never a {{keyref:...}} argv placeholder.
-
-  Paired vault access uses device and item grants or approval.
-  Local execution uses command names for warnings. Remote execution
-  rejects built-in command matches and asks for terminal confirmation.
+Run "keyref <command> --help" for flags and examples.
 `)
 }
 
@@ -322,6 +281,11 @@ func existingStore(p config.Paths) (*cache.Store, error) {
 // ---- server ----
 
 func cmdServer(args []string) int {
+	if showCommandHelp(flag.NewFlagSet("server", flag.ContinueOnError), args, commandHelp{
+		args: "[set <origin>]", summary: "Show or set the paired vault server origin.", examples: []string{"keyref server", "keyref server set https://sync.example.com"},
+	}) {
+		return 0
+	}
 	if len(args) == 0 {
 		fmt.Println(config.Origin(mustPaths()))
 		return 0
@@ -344,6 +308,11 @@ func cmdPair(args []string) int {
 	name := fs.String("name", defaultDeviceName(), "device label shown on iOS")
 	printPayload := fs.Bool("print-payload", false, "also print the raw QR payload (debug/e2e)")
 	kind := fs.String("kind", "cli", "device kind announced in the QR: cli | decider")
+	setCommandUsage(fs, commandHelp{
+		args: "[flags]", summary: "Display the pairing QR code for an iOS owner vault.",
+		groups:   []flagGroup{{"Device", []string{"name LABEL", "kind cli|decider", "print-payload"}}},
+		examples: []string{"keyref pair --name workstation"},
+	})
 	prepareHelp(fs, args)
 	if err := fs.Parse(args); err != nil {
 		return parseExit(err)
@@ -389,6 +358,11 @@ func defaultDeviceName() string {
 // cmdSession runs the challenge→token flow once and reports the
 // outcome (design.md §8.2); other commands do this lazily.
 func cmdSession(args []string) int {
+	if showCommandHelp(flag.NewFlagSet("session", flag.ContinueOnError), args, commandHelp{
+		args: "", summary: "Establish or refresh a paired vault session.", examples: []string{"keyref session"},
+	}) {
+		return 0
+	}
 	st := mustStore()
 	id := mustIdentity()
 	p := mustPaths()
@@ -416,6 +390,11 @@ func cmdSession(args []string) int {
 // ---- sync ----
 
 func cmdSync(args []string) int {
+	if showCommandHelp(flag.NewFlagSet("sync", flag.ContinueOnError), args, commandHelp{
+		args: "", summary: "Pull authorized ciphertext changes from the paired vault.", examples: []string{"keyref sync"},
+	}) {
+		return 0
+	}
 	st := mustStore()
 	id := mustIdentity()
 	p := mustPaths()
@@ -448,6 +427,19 @@ func cmdList(args []string) int {
 	sourceName := fs.String("vault", "", "vault to operate on")
 	entryType := fs.String("type", "", "filter by entry type")
 	entryURL := fs.String("url", "", "filter by URL or hostname")
+	setCommandUsage(fs, commandHelp{
+		args:    "[flags]",
+		summary: "List masked metadata across configured vaults. Filter by reported type (local, login, ssh, or another type returned by list) or hostname.",
+		groups: []flagGroup{
+			{"Filters", []string{"type TYPE", "url HOST"}},
+			{"Output", []string{"format text|json"}},
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref list --type login --url example.com",
+			"keyref list --type ssh --vault local --format json",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -561,6 +553,18 @@ func cmdGet(args []string) int {
 	format := fs.String("format", "text", "masked metadata as text or json")
 	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local and remote; incompatible with --format json)")
 	sourceName := fs.String("vault", "", "vault to operate on")
+	setCommandUsage(fs, commandHelp{
+		args:    "<ref> [flags]",
+		summary: "Show an item’s masked metadata. Use its ref with keyref exec to inject credentials.",
+		groups: []flagGroup{
+			{"Output", []string{"format text|json", "reveal"}},
+			{"Vault", []string{"vault NAME"}},
+		},
+		examples: []string{
+			"keyref get acme --format json",
+			"keyref get prod --vault local",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -639,6 +643,17 @@ func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	vault := fs.String("vault", "", "vault to inspect")
 	all := fs.Bool("all", false, "report every configured source")
+	setCommandUsage(fs, commandHelp{
+		args:    "[--vault NAME | --all]",
+		summary: "Report vault and session status.",
+		groups: []flagGroup{
+			{"Vault", []string{"vault NAME", "all"}},
+		},
+		examples: []string{
+			"keyref status --vault local",
+			"keyref status --all",
+		},
+	})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -809,7 +824,7 @@ func shortID(id string) string {
 
 func cmdLock(args []string) int {
 	fs := flag.NewFlagSet("lock", flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: keyref lock\n") }
+	setCommandUsage(fs, commandHelp{summary: "Block credential unwrapping until Keyref is unlocked.", examples: []string{"keyref lock"}})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -830,7 +845,7 @@ func cmdLock(args []string) int {
 
 func cmdUnlock(args []string) int {
 	fs := flag.NewFlagSet("unlock", flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: keyref unlock\n") }
+	setCommandUsage(fs, commandHelp{summary: "Restore credential unwrapping.", examples: []string{"keyref unlock"}})
 	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
@@ -855,9 +870,9 @@ func cmdExec(args []string) int {
 	passes := multiFlag{}
 	fs.Var(&passes, "pass", "NAME forward a caller environment variable (repeatable)")
 	stdinRef := fs.String("stdin", "", "REF written to the child's stdin")
-	sshRef := fs.String("ssh", "", "REF of a local SSH credential")
+	sshRef := fs.String("ssh", "", "use a local SSH credential via an ephemeral agent or askpass")
 	loginRefs := multiFlag{}
-	fs.Var(&loginRefs, "stdin-login", "REF whose username and value are written as two stdin lines")
+	fs.Var(&loginRefs, "stdin-login", "write the login username and password as two stdin lines to an absolute command path")
 	fds := multiFlag{}
 	fs.Var(&fds, "fd", "N=REF write the (rendered) secret to fd N (repeatable)")
 	fdTemplate := fs.String("fd-template", "", "template with one {{keyref}} token (RFC 7230 header-value charset)")
@@ -869,6 +884,22 @@ func cmdExec(args []string) int {
 	fs.Var(&replies, "reply", "REGEX=REF type REF into the pty input when REGEX matches the pre-redaction output (needs --pty and an approval item)")
 	timeoutSecs := fs.Int64("timeout", 120, "approval wait timeout in seconds (approval items)")
 	sourceName := fs.String("vault", "", "vault to operate on")
+	setCommandUsage(fs, commandHelp{
+		args:    "[flags] -- <argv>",
+		summary: "Inject credentials into a trusted child via environment, stdin, file descriptors, a PTY, or approved argv placeholders.\nSelect login fields as REF.username / REF.password, or use --stdin-login REF for two stdin lines.\nUse --ssh REF for a local SSH credential via an ephemeral agent or askpass.",
+		groups: []flagGroup{
+			{"Injection", []string{"env NAME=REF", "stdin REF", "stdin-login REF", "ssh REF", "fd N=REF", "fd-raw", "fd-template TEMPLATE", "allow-argv"}},
+			{"Environment", []string{"pass NAME"}},
+			{"Interactive / PTY", []string{"pty", "reply REGEX=REF"}},
+			{"Policy & execution", []string{"dry-run", "timeout SECONDS", "vault NAME"}},
+		},
+		examples: []string{
+			"keyref exec --env GH_TOKEN=github-token -- gh api user --jq .login",
+			"keyref exec --env ACME_USER=acme.username --env ACME_PASSWORD=acme.password -- acme-cli sync",
+			"keyref exec --ssh prod -- ssh deploy@prod.example.com uptime",
+			"keyref exec --stdin-login acme -- /opt/acme/bin/login",
+		},
+	})
 	prepareHelp(fs, args)
 	if err := fs.Parse(args); err != nil {
 		return parseExit(err)
@@ -1702,22 +1733,27 @@ func (m *multiFlag) Set(v string) error {
 // start without a review API: the design makes the review mandatory and
 // forbids a "nothing could check, so approve" branch.
 func cmdDecider(args []string) int {
+	const usage = "usage: keyref decider run --review-api <url> [--once] [--interval 3s]"
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: keyref decider run --review-api <url> [--once] [--interval 3s]")
-		return 2
-	}
-	if args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(os.Stdout, "usage: keyref decider run --review-api <url> [--once] [--interval 3s]")
-		return 0
-	}
-	if args[0] != "run" {
-		fmt.Fprintln(os.Stderr, "usage: keyref decider run --review-api <url> [--once] [--interval 3s]")
-		return 2
+		return fatalf(2, "%s", usage)
 	}
 	fs := flag.NewFlagSet("decider run", flag.ContinueOnError)
 	reviewAPI := fs.String("review-api", "", "decision API URL (mandatory)")
 	once := fs.Bool("once", false, "run one poll cycle and exit")
 	interval := fs.Duration("interval", 3*time.Second, "poll interval (>= 2s, the server's polling floor)")
+	doc := commandHelp{
+		args:     "--review-api <url> [--once] [--interval 3s]",
+		summary:  "Review SMS approval requests within the owner's delegation policy. A review API is required.",
+		groups:   []flagGroup{{"Review", []string{"review-api URL", "once", "interval DURATION"}}},
+		examples: []string{"keyref decider run --review-api https://review.example.com --once"},
+	}
+	if args[0] != "run" {
+		if showCommandHelp(fs, args[:1], doc) {
+			return 0
+		}
+		return fatalf(2, "%s", usage)
+	}
+	setCommandUsage(fs, doc)
 	prepareHelp(fs, args[1:])
 	if err := fs.Parse(args[1:]); err != nil {
 		return parseExit(err)
