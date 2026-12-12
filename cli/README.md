@@ -125,9 +125,8 @@ keyref ssh git-key --dry-run
 keyref exec --ssh git-key -- ssh git@git.example.com
 ```
 
-`keyref ssh` uses the stored host, optional username and port. For key
-credentials it sets OpenSSH's `IdentitiesOnly=yes`, so configure
-`IdentityFile` for that host with the matching public key. `keyref exec --ssh`
+`keyref ssh` uses the stored host, optional username and port, connecting
+directly through the ephemeral `SSH_AUTH_SOCK` agent or askpass broker. `keyref exec --ssh`
 uses the destination in your command. Both launch an ephemeral SSH agent for
 private keys or an askpass helper for passwords, with redaction of matching
 bytes in captured output. The MCP `exec` tool accepts the same local ref in

@@ -162,11 +162,11 @@ func cmdSSH(args []string) int {
 		fmt.Fprintln(fs.Output(), usage)
 		fs.PrintDefaults()
 	}
-	prepareHelp(fs, args)
 	var remoteArgs []string
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, remoteArgs = args[:i], args[i+1:]
 	}
+	prepareHelp(fs, args)
 	rest, err := parseArgs(fs, args)
 	if err != nil {
 		return parseExit(err)
@@ -220,9 +220,6 @@ func sshCommand(m *local.Meta, remoteArgs []string) ([]string, error) {
 		return nil, errors.New("SSH destination must not begin with '-'")
 	}
 	argv := []string{"ssh"}
-	if m.SSHAuth == "key" {
-		argv = append(argv, "-o", "IdentitiesOnly=yes")
-	}
 	if m.Port > 0 {
 		argv = append(argv, "-p", strconv.Itoa(m.Port))
 	}

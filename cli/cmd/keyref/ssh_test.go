@@ -150,9 +150,13 @@ func TestSSHCommand(t *testing.T) {
 	if !strings.Contains(out, "ssh-key") || !strings.Contains(out, "command policy: allowed") {
 		t.Fatal("SSH dry run did not report the policy result")
 	}
+	helpOut, _ := sshTestInvoke(t, nil, 0, "ssh", "ssh-key", "--dry-run", "--", "ls", "--help")
+	if !strings.Contains(helpOut, "command policy: allowed") {
+		t.Fatal("remote --help after -- triggered keyref help instead of dry-run policy")
+	}
 	m := &local.Meta{SSHAuth: "key", Host: "example.com", Username: "alice", Port: 2222}
 	argv, err := sshCommand(m, []string{"uptime"})
-	if err != nil || !slices.Equal(argv, []string{"ssh", "-o", "IdentitiesOnly=yes", "-p", "2222", "alice@example.com", "uptime"}) {
+	if err != nil || !slices.Equal(argv, []string{"ssh", "-p", "2222", "alice@example.com", "uptime"}) {
 		t.Fatalf("unexpected SSH argv %q, error %v", argv, err)
 	}
 	wantedKey := sshTestKey(t, false)
