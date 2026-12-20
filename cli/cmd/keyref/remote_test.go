@@ -15,7 +15,9 @@ import (
 
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/keyring"
+	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/source"
+	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/proto/remote"
 )
 
@@ -249,5 +251,93 @@ func TestRemoteStatusInvalidOriginAndFlags(t *testing.T) {
 	code, _ = remoteCommandOutput(t, func() int { return cmdStatus([]string{"--all", "--vault", "remote"}) })
 	if code != 2 {
 		t.Fatalf("conflicting flags: exit %d, want 2", code)
+	}
+}
+
+func TestListRemoteSessionFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		local, signedIn, explicit bool
+		status                    int
+		wantCode                  int
+		wantMessage               string
+	}{
+		{"expired mixed", true, true, false, 401, 0, "warning: remote session expired (run keyref remote login)"},
+		{"signed out mixed", true, false, false, 0, 0, "warning: remote not signed in (run keyref remote login)"},
+		{"expired explicit", true, true, true, 401, exitcode.SessionLocked, "sign in with keyref remote login"},
+		{"signed out explicit", true, false, true, 0, exitcode.SessionLocked, "sign in with keyref remote login"},
+		{"expired only", false, true, false, 401, exitcode.SessionLocked, "sign in with keyref remote login"},
+		{"signed out only", false, false, false, 0, exitcode.SessionLocked, "sign in with keyref remote login"},
+		{"server error mixed", true, true, false, 500, 1, "remote server returned HTTP 500"},
+		{"healthy mixed", true, true, false, 200, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := remoteTestPaths(t)
+			if err := config.SetOrigin(p, remoteTestOrigin); err != nil {
+				t.Fatal(err)
+			}
+			if tc.local {
+				spec := mcpInitLocal(t)
+				mcpPut(t, spec, "local-token", "synthetic-local-token")
+			}
+			if tc.signedIn {
+				ks := secretStore()
+				raw, err := json.Marshal(remote.Session{Token: strings.Repeat("ab", 32), VaultKey: make([]byte, 32)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := ks.Set(remoteKeyringService, remoteTestOrigin+"|"+p.Dir, string(raw)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mockRemoteTransport(t, func(w http.ResponseWriter, r *http.Request) {
+				if !tc.signedIn || r.Method != http.MethodGet || r.URL.Path != remote.Path+"items" {
+					t.Fatalf("unexpected remote request: %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				if tc.status == 200 {
+					io.WriteString(w, "[]")
+				}
+			})
+			args := []string{"--format", "json"}
+			if tc.explicit {
+				args = append(args, "--vault", "remote")
+			}
+			stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderr.Close()
+			old := os.Stderr
+			os.Stderr = stderr
+			defer func() { os.Stderr = old }()
+			code, out := remoteCommandOutput(t, func() int { return cmdList(args) })
+			os.Stderr = old
+			diagnostic, err := os.ReadFile(stderr.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.wantCode {
+				t.Fatalf("exit %d, want %d; stderr %q", code, tc.wantCode, diagnostic)
+			}
+			if tc.wantMessage == "" {
+				if len(diagnostic) != 0 {
+					t.Fatalf("unexpected stderr %q", diagnostic)
+				}
+			} else if string(diagnostic) != "keyref: "+tc.wantMessage+"\n" {
+				t.Fatalf("stderr %q, want %q", diagnostic, tc.wantMessage)
+			}
+			if code == 0 {
+				var entries []meta.Entry
+				if err := json.Unmarshal([]byte(out), &entries); err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 1 || entries[0].Ref != "local-token" || entries[0].Source != "local" {
+					t.Fatalf("unexpected entries: %s", out)
+				}
+			} else if out != "" {
+				t.Fatalf("failed list emitted stdout: %q", out)
+			}
+		})
 	}
 }

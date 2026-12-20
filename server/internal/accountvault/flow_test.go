@@ -52,7 +52,7 @@ func TestSessionTTL(t *testing.T) {
 			t.Fatalf("session expiry %d is outside issuance window for TTL %s", expires, ttl)
 		}
 	}
-	checkExpiry(t, 12*time.Hour)
+	checkExpiry(t, 720*time.Hour)
 	for _, ttl := range []time.Duration{time.Minute, 36 * time.Hour, 2160 * time.Hour} {
 		if err := v.SetSessionTTL(ttl); err != nil {
 			t.Fatal(err)
@@ -68,7 +68,7 @@ func TestSessionTTL(t *testing.T) {
 	if err := v.SetSessionTTL(0); err != nil {
 		t.Fatal(err)
 	}
-	checkExpiry(t, 12*time.Hour)
+	checkExpiry(t, 720*time.Hour)
 }
 
 func TestSessionStatus(t *testing.T) {

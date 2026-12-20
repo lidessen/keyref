@@ -81,9 +81,6 @@ func activeRemote(p config.Paths) (*remoteClient, error) {
 		return nil, nil
 	}
 	c, err := loadRemoteSource(p)
-	if errors.Is(err, keyring.ErrNotFound) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("source %q: %w", source.RemoteName, err)
 	}
@@ -113,7 +110,7 @@ func writableSource(p config.Paths, override string) (source.Spec, *remoteClient
 		return source.Spec{}, nil, err
 	}
 	c, err := activeRemote(p)
-	if err != nil {
+	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return source.Spec{}, nil, err
 	}
 	if len(specs) == 0 && c != nil {
@@ -142,6 +139,7 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 	var specs []source.Spec
 	var c *remoteClient
 	var err error
+	var remoteWarning string
 	spec, selected, err := source.SelectedForDiscovery(p, override)
 	if err != nil {
 		return fatalf(1, "%v", err)
@@ -150,6 +148,13 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 		specs, err = activeDiskSources(p, true)
 		if err == nil {
 			c, err = activeRemote(p)
+			if errors.Is(err, keyring.ErrNotFound) {
+				if len(specs) == 0 {
+					return remoteSessionError(err)
+				}
+				remoteWarning = "remote not signed in (run keyref remote login)"
+				err = nil
+			}
 		}
 	} else {
 		if err := spec.CheckOperation("list"); err != nil {
@@ -177,7 +182,10 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 		defer stop()
 		metas, err := c.listMetadata(ctx)
 		if err != nil {
-			return remoteFail(err)
+			if selected || len(specs) == 0 || !remoteSessionExpired(err) {
+				return remoteFail(err)
+			}
+			remoteWarning = "remote session expired (run keyref remote login)"
 		}
 		for _, m := range metas {
 			entries = append(entries, meta.Entry{
@@ -202,6 +210,9 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 			rows[i].Source = spec.Name
 		}
 		entries = append(entries, rows...)
+	}
+	if remoteWarning != "" {
+		fmt.Fprintf(os.Stderr, "keyref: warning: %s\n", remoteWarning)
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].Ref == entries[j].Ref {

@@ -21,7 +21,7 @@ import (
 	"github.com/lidessen/keyref/server/internal/store"
 )
 
-const defaultSessionTTL = 12 * time.Hour
+const defaultSessionTTL = 720 * time.Hour
 
 type Vault struct {
 	store       *store.Store
