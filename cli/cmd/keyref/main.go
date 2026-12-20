@@ -12,6 +12,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -471,8 +473,64 @@ func syncList(p config.Paths) ([]meta.Entry, int) {
 	return entries, 0
 }
 
-// printEntries renders the same table and JSON array for every source,
-// so list output does not depend on which backend answered.
+// mergeListEntries groups ordinary secrets with identical displayed metadata.
+// A matching mask is only a display equivalence, not a comparison of values.
+func mergeListEntries(entries []meta.Entry) ([]meta.Entry, bool) {
+	type row struct {
+		entry   meta.Entry
+		sources []string
+	}
+	var rows []row
+	byRef := make(map[string][]int)
+	for _, entry := range entries {
+		matched := false
+		if entry.Type == "local" || entry.Type == "remote" {
+			for _, index := range byRef[entry.Ref] {
+				candidate := &rows[index]
+				if !slices.Contains(candidate.sources, entry.Source) && sameListSecret(candidate.entry, entry) {
+					candidate.sources = append(candidate.sources, entry.Source)
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				byRef[entry.Ref] = append(byRef[entry.Ref], len(rows))
+			}
+		}
+		if !matched {
+			rows = append(rows, row{entry: entry, sources: []string{entry.Source}})
+		}
+	}
+	merged := false
+	result := make([]meta.Entry, 0, len(rows))
+	for _, row := range rows {
+		if len(row.sources) > 1 {
+			merged = true
+			sort.Strings(row.sources)
+			row.entry.Source = strings.Join(row.sources, ", ")
+			row.entry.Type = "secret"
+		}
+		result = append(result, row.entry)
+	}
+	return result, merged
+}
+
+func sameListSecret(a, b meta.Entry) bool {
+	// Compare every metadata field except the source and its ordinary-secret
+	// type label. Empty expected-command lists have the same meaning.
+	a.Source, b.Source = "", ""
+	a.Type, b.Type = "secret", "secret"
+	if len(a.ExpectedCommands) == 0 {
+		a.ExpectedCommands = nil
+	}
+	if len(b.ExpectedCommands) == 0 {
+		b.ExpectedCommands = nil
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// printEntries renders the original JSON rows and groups equivalent ordinary
+// secrets from distinct sources in the text table.
 func printEntries(entries []meta.Entry, format string) int {
 	if format == "json" {
 		if entries == nil {
@@ -485,6 +543,15 @@ func printEntries(entries []meta.Entry, format string) int {
 		}
 		return 0
 	}
+	entries, merged := mergeListEntries(entries)
+	sourceHeader := "SOURCE"
+	sourceWidth := 16
+	if merged {
+		sourceHeader = "SOURCES"
+		for _, e := range entries {
+			sourceWidth = max(sourceWidth, len(e.Source))
+		}
+	}
 	showName := false
 	for _, e := range entries {
 		if e.Name != "" && e.Name != e.Ref {
@@ -493,9 +560,9 @@ func printEntries(entries []meta.Entry, format string) int {
 		}
 	}
 	if showName {
-		fmt.Printf("%-24s %-28s %-10s %-16s %s\n", "REF", "NAME", "TYPE", "SOURCE", "MASKED")
+		fmt.Printf("%-24s %-28s %-10s %-*s %s\n", "REF", "NAME", "TYPE", sourceWidth, sourceHeader, "MASKED")
 	} else {
-		fmt.Printf("%-24s %-10s %-16s %s\n", "REF", "TYPE", "SOURCE", "MASKED")
+		fmt.Printf("%-24s %-10s %-*s %s\n", "REF", "TYPE", sourceWidth, sourceHeader, "MASKED")
 	}
 	for _, e := range entries {
 		if showName {
@@ -503,9 +570,9 @@ func printEntries(entries []meta.Entry, format string) int {
 			if name == "" || name == e.Ref {
 				name = "—"
 			}
-			fmt.Printf("%-24s %-28s %-10s %-16s %s\n", e.Ref, truncate(name, 28), e.Type, e.Source, e.Masked)
+			fmt.Printf("%-24s %-28s %-10s %-*s %s\n", e.Ref, truncate(name, 28), e.Type, sourceWidth, e.Source, e.Masked)
 		} else {
-			fmt.Printf("%-24s %-10s %-16s %s\n", e.Ref, e.Type, e.Source, e.Masked)
+			fmt.Printf("%-24s %-10s %-*s %s\n", e.Ref, e.Type, sourceWidth, e.Source, e.Masked)
 		}
 	}
 	return 0

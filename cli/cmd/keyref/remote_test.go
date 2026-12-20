@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,8 @@ import (
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exitcode"
+	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/proto/crypto"
 	"github.com/lidessen/keyref/proto/remote"
 )
 
@@ -339,5 +342,69 @@ func TestListRemoteSessionFallback(t *testing.T) {
 				t.Fatalf("failed list emitted stdout: %q", out)
 			}
 		})
+	}
+}
+
+func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
+	p := remoteTestPaths(t)
+	if err := config.SetOrigin(p, remoteTestOrigin); err != nil {
+		t.Fatal(err)
+	}
+	spec := mcpInitLocal(t)
+	const ref, value = "token", "synthetic-token"
+	mcpPut(t, spec, ref, value)
+	mask := local.Mask([]byte(value))
+	session := remote.Session{Token: strings.Repeat("ab", 32), VaultKey: make([]byte, 32)}
+	raw, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secretStore().Set(remoteKeyringService, remoteTestOrigin+"|"+p.Dir, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	id := remote.ItemID(session.VaultKey, ref)
+	raw, err = json.Marshal(remote.Metadata{Ref: ref, Mask: mask, Size: len(value), Description: "mcp test entry"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := crypto.SealBlob(remote.CipherKey(session.VaultKey), remote.ItemAAD(id, "meta"), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mockRemoteTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != remote.Path+"items" {
+			t.Fatalf("unexpected remote request: %s %s", r.Method, r.URL.Path)
+		}
+		json.NewEncoder(w).Encode([]remote.Item{{ID: id, Metadata: blob}})
+	})
+	for _, tc := range []struct {
+		name                       string
+		args                       []string
+		header, entryType, sources string
+	}{
+		{"auto", nil, "SOURCES", "secret", "local, remote"},
+		{"local", []string{"--vault", "local"}, "SOURCE", "local", "local"},
+		{"remote", []string{"--vault", "remote"}, "SOURCE", "remote", "remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out := remoteCommandOutput(t, func() int { return cmdList(tc.args) })
+			want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", tc.header, "MASKED") +
+				fmt.Sprintf("%-24s %-10s %-16s %s\n", ref, tc.entryType, tc.sources, mask)
+			if code != 0 || out != want {
+				t.Fatalf("exit %d, output %q, want %q", code, out, want)
+			}
+		})
+	}
+	code, out := remoteCommandOutput(t, func() int { return cmdList([]string{"--format", "json"}) })
+	entries := []meta.Entry{
+		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "local", Source: "local", Masked: mask, Sensitivity: "standard", Injectable: true},
+		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "remote", Source: "remote", Masked: mask, Sensitivity: "standard", Injectable: true},
+	}
+	want, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || out != string(want)+"\n" {
+		t.Fatalf("exit %d, output %q, want %q", code, out, want)
 	}
 }
