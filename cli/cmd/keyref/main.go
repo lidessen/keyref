@@ -473,6 +473,17 @@ func syncList(p config.Paths) ([]meta.Entry, int) {
 	return entries, 0
 }
 
+func isOrdinarySecretType(entryType string) bool {
+	return entryType == "local" || entryType == "remote"
+}
+
+func displayListType(entryType string) string {
+	if isOrdinarySecretType(entryType) {
+		return "secret"
+	}
+	return entryType
+}
+
 // mergeListEntries groups ordinary secrets with identical displayed metadata.
 // A matching mask is only a display equivalence, not a comparison of values.
 func mergeListEntries(entries []meta.Entry) ([]meta.Entry, bool) {
@@ -484,7 +495,7 @@ func mergeListEntries(entries []meta.Entry) ([]meta.Entry, bool) {
 	byRef := make(map[string][]int)
 	for _, entry := range entries {
 		matched := false
-		if entry.Type == "local" || entry.Type == "remote" {
+		if isOrdinarySecretType(entry.Type) {
 			for _, index := range byRef[entry.Ref] {
 				candidate := &rows[index]
 				if !slices.Contains(candidate.sources, entry.Source) && sameListSecret(candidate.entry, entry) {
@@ -565,14 +576,15 @@ func printEntries(entries []meta.Entry, format string) int {
 		fmt.Printf("%-24s %-10s %-*s %s\n", "REF", "TYPE", sourceWidth, sourceHeader, "MASKED")
 	}
 	for _, e := range entries {
+		entryType := displayListType(e.Type)
 		if showName {
 			name := e.Name
 			if name == "" || name == e.Ref {
 				name = "—"
 			}
-			fmt.Printf("%-24s %-28s %-10s %-*s %s\n", e.Ref, truncate(name, 28), e.Type, sourceWidth, e.Source, e.Masked)
+			fmt.Printf("%-24s %-28s %-10s %-*s %s\n", e.Ref, truncate(name, 28), entryType, sourceWidth, e.Source, e.Masked)
 		} else {
-			fmt.Printf("%-24s %-10s %-*s %s\n", e.Ref, e.Type, sourceWidth, e.Source, e.Masked)
+			fmt.Printf("%-24s %-10s %-*s %s\n", e.Ref, entryType, sourceWidth, e.Source, e.Masked)
 		}
 	}
 	return 0

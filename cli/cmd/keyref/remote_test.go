@@ -383,8 +383,8 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 		header, entryType, sources string
 	}{
 		{"auto", nil, "SOURCES", "secret", "local, remote"},
-		{"local", []string{"--vault", "local"}, "SOURCE", "local", "local"},
-		{"remote", []string{"--vault", "remote"}, "SOURCE", "remote", "remote"},
+		{"local", []string{"--vault", "local"}, "SOURCE", "secret", "local"},
+		{"remote", []string{"--vault", "remote"}, "SOURCE", "secret", "remote"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out := remoteCommandOutput(t, func() int { return cmdList(tc.args) })

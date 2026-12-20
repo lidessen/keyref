@@ -122,9 +122,13 @@ func TestListTextKeepsDifferentSecretsSeparate(t *testing.T) {
 			remote := local
 			remote.Type, remote.Source = "remote", "remote"
 			tc.change(&remote)
+			wantRemoteType := "secret"
+			if remote.Type != "remote" {
+				wantRemoteType = remote.Type
+			}
 			want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", "SOURCE", "MASKED") +
-				fmt.Sprintf("%-24s %-10s %-16s %s\n", local.Ref, local.Type, local.Source, local.Masked) +
-				fmt.Sprintf("%-24s %-10s %-16s %s\n", remote.Ref, remote.Type, remote.Source, remote.Masked)
+				fmt.Sprintf("%-24s %-10s %-16s %s\n", local.Ref, "secret", local.Source, local.Masked) +
+				fmt.Sprintf("%-24s %-10s %-16s %s\n", remote.Ref, wantRemoteType, remote.Source, remote.Masked)
 			if got := captureListOutput(t, []meta.Entry{local, remote}, "text"); got != want {
 				t.Fatalf("text output:\n%q\nwant:\n%q", got, want)
 			}
@@ -139,9 +143,71 @@ func TestListTextMergesOnlyMatchingGroup(t *testing.T) {
 		{Ref: "token", Type: "remote", Source: "remote", Masked: "***new"},
 	}
 	want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", "SOURCES", "MASKED") +
-		fmt.Sprintf("%-24s %-10s %-16s %s\n", "token", "local", "backup", "***old") +
+		fmt.Sprintf("%-24s %-10s %-16s %s\n", "token", "secret", "backup", "***old") +
 		fmt.Sprintf("%-24s %-10s %-16s %s\n", "token", "secret", "local, remote", "***new")
 	if got := captureListOutput(t, entries, "text"); got != want {
 		t.Fatalf("text output:\n%q\nwant:\n%q", got, want)
+	}
+	wantJSON, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := captureListOutput(t, entries, "json"); got != string(wantJSON)+"\n" {
+		t.Fatalf("JSON output:\n%s\nwant:\n%s", got, wantJSON)
+	}
+}
+
+func TestListTextNormalizesOrdinarySecretTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		entries  []meta.Entry
+		wantRows []struct{ ref, typ, source, masked string }
+	}{
+		{
+			name:    "single local",
+			entries: []meta.Entry{{Ref: "api-key", Name: "api-key", Type: "local", Source: "local", Masked: "****", Sensitivity: "standard", Injectable: true}},
+			wantRows: []struct{ ref, typ, source, masked string }{
+				{"api-key", "secret", "local", "****"},
+			},
+		},
+		{
+			name:    "single remote",
+			entries: []meta.Entry{{Ref: "api-key", Name: "api-key", Type: "remote", Source: "remote", Masked: "****", Sensitivity: "standard", Injectable: true}},
+			wantRows: []struct{ ref, typ, source, masked string }{
+				{"api-key", "secret", "remote", "****"},
+			},
+		},
+		{
+			name: "preserves non-ordinary types",
+			entries: []meta.Entry{
+				{Ref: "local-secret", Type: "local", Source: "local", Masked: "****"},
+				{Ref: "remote-secret", Type: "remote", Source: "remote", Masked: "****"},
+				{Ref: "gh-login", Type: "login", Source: "local", Masked: "***"},
+				{Ref: "prod-ssh", Type: "ssh", Source: "local", Masked: "***"},
+			},
+			wantRows: []struct{ ref, typ, source, masked string }{
+				{"local-secret", "secret", "local", "****"},
+				{"remote-secret", "secret", "remote", "****"},
+				{"gh-login", "login", "local", "***"},
+				{"prod-ssh", "ssh", "local", "***"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", "SOURCE", "MASKED")
+			for _, row := range tc.wantRows {
+				want += fmt.Sprintf("%-24s %-10s %-16s %s\n", row.ref, row.typ, row.source, row.masked)
+			}
+			if got := captureListOutput(t, tc.entries, "text"); got != want {
+				t.Fatalf("text output:\n%q\nwant:\n%q", got, want)
+			}
+			wantJSON, err := json.MarshalIndent(tc.entries, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := captureListOutput(t, tc.entries, "json"); got != string(wantJSON)+"\n" {
+				t.Fatalf("JSON output:\n%s\nwant:\n%s", got, wantJSON)
+			}
+		})
 	}
 }
