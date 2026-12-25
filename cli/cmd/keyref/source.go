@@ -176,35 +176,36 @@ func openLocalMode(p config.Paths, spec source.Spec, readOnly bool) (*local.Stor
 
 // ---- source ----
 
+func sourceRootHelp() commandHelp {
+	return commandHelp{
+		args:     "<list|default|add|remove>",
+		summary:  "Show or configure credential sources.",
+		examples: []string{"keyref source list", "keyref source add team", "keyref source default team"},
+	}
+}
+
 func cmdSource(args []string) int {
 	if len(args) == 0 {
-		return fatalf(2, "usage: keyref source <list|default|add|remove>")
+		return usageError("source", "missing command")
 	}
-	if args[0] != "add" {
-		name, helpArgs := "source", args
-		doc := commandHelp{
-			args: "<list|default|add|remove>", summary: "Show or configure credential sources.",
-			examples: []string{"keyref source list", "keyref source add team", "keyref source default team"},
-		}
-		switch args[0] {
-		case "list":
-			name, helpArgs = "source list", args[1:]
-			doc = commandHelp{summary: "List configured sources.", examples: []string{"keyref source list"}}
-		case "default":
-			name, helpArgs = "source default", args[1:]
-			doc = commandHelp{args: "[NAME]", summary: "Show the current default source or set it to NAME.", examples: []string{"keyref source default", "keyref source default local"}}
-		case "remove":
-			name, helpArgs = "source remove", args[1:]
-			doc = commandHelp{args: "NAME", summary: "Remove a source from the configuration and keep its vault file.", examples: []string{"keyref source remove team"}}
-		}
-		if showCommandHelp(flag.NewFlagSet(name, flag.ContinueOnError), helpArgs, doc) {
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "-h", "--help":
+		fs := flag.NewFlagSet("source", flag.ContinueOnError)
+		handleHelp(fs, sourceRootHelp(), args[:1])
+		return 0
+	case "list":
+		fs := flag.NewFlagSet("source list", flag.ContinueOnError)
+		doc := commandHelp{summary: "List configured sources.", examples: []string{"keyref source list"}}
+		if handleHelp(fs, doc, rest) {
 			return 0
 		}
-	}
-	switch args[0] {
-	case "list":
-		if len(args) != 1 {
-			return fatalf(2, "usage: keyref source list")
+		pos, err := parseArgs(fs, rest)
+		if err != nil {
+			return parseError("source list", err)
+		}
+		if len(pos) != 0 {
+			return usageError("source list", "unexpected argument %q", pos[0])
 		}
 		p, err := config.Locate()
 		if err != nil {
@@ -231,7 +232,19 @@ func cmdSource(args []string) int {
 		}
 		return 0
 	case "default":
-		if len(args) == 1 {
+		fs := flag.NewFlagSet("source default", flag.ContinueOnError)
+		doc := commandHelp{args: "[NAME]", summary: "Show the current default source or set it to NAME.", examples: []string{"keyref source default", "keyref source default local"}}
+		if handleHelp(fs, doc, rest) {
+			return 0
+		}
+		pos, err := parseArgs(fs, rest)
+		if err != nil {
+			return parseError("source default", err)
+		}
+		if len(pos) > 1 {
+			return usageError("source default", "unexpected argument %q", pos[1])
+		}
+		if len(pos) == 0 {
 			p, err := config.Locate()
 			if err != nil {
 				return fatalf(1, "%v", err)
@@ -243,32 +256,34 @@ func cmdSource(args []string) int {
 			fmt.Println(spec.Name)
 			return 0
 		}
-		if len(args) != 2 {
-			return fatalf(2, "usage: keyref source default [NAME]")
-		}
-		if err := source.SetDefault(mustPaths(), args[1]); err != nil {
+		if err := source.SetDefault(mustPaths(), pos[0]); err != nil {
 			return fatalf(1, "%v", err)
 		}
-		fmt.Println(args[1])
+		fmt.Println(pos[0])
 		return 0
 	case "add":
 		fs := flag.NewFlagSet("source add", flag.ContinueOnError)
 		path := fs.String("path", "", "absolute path of the new local vault")
-		prepareHelp(fs, args[1:])
-		setCommandUsage(fs, commandHelp{
+		doc := commandHelp{
 			args:     "NAME [--path /absolute/vault.db]",
 			summary:  "Register a local source. Use keyref init --vault NAME to create its vault.",
 			groups:   []flagGroup{{"Vault", []string{"path PATH"}}},
 			examples: []string{"keyref source add team", "keyref source add team --path /path/to/team/vault.db"},
-		})
-		rest, err := parseArgs(fs, args[1:])
+		}
+		if handleHelp(fs, doc, rest) {
+			return 0
+		}
+		pos, err := parseArgs(fs, rest)
 		if err != nil {
-			return parseExit(err)
+			return parseError("source add", err)
 		}
-		if len(rest) != 1 {
-			return fatalf(2, "usage: keyref source add NAME [--path /absolute/vault.db]")
+		if len(pos) == 0 {
+			return usageError("source add", "missing required argument NAME")
 		}
-		spec, err := source.Add(mustPaths(), rest[0], *path)
+		if len(pos) > 1 {
+			return usageError("source add", "unexpected argument %q", pos[1])
+		}
+		spec, err := source.Add(mustPaths(), pos[0], *path)
 		if err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -276,16 +291,31 @@ func cmdSource(args []string) int {
 		fmt.Fprintf(os.Stderr, "keyref: run `keyref init --vault %s` to create the vault\n", spec.Name)
 		return 0
 	case "remove":
-		if len(args) != 2 {
-			return fatalf(2, "usage: keyref source remove NAME")
+		fs := flag.NewFlagSet("source remove", flag.ContinueOnError)
+		doc := commandHelp{args: "NAME", summary: "Remove a source from the configuration and keep its vault file.", examples: []string{"keyref source remove team"}}
+		if handleHelp(fs, doc, rest) {
+			return 0
 		}
-		if err := source.Remove(mustPaths(), args[1]); err != nil {
+		pos, err := parseArgs(fs, rest)
+		if err != nil {
+			return parseError("source remove", err)
+		}
+		if len(pos) == 0 {
+			return usageError("source remove", "missing required argument NAME")
+		}
+		if len(pos) > 1 {
+			return usageError("source remove", "unexpected argument %q", pos[1])
+		}
+		if err := source.Remove(mustPaths(), pos[0]); err != nil {
 			return fatalf(1, "%v", err)
 		}
-		fmt.Fprintf(os.Stderr, "keyref: source %q removed; its vault file was left in place\n", args[1])
+		fmt.Fprintf(os.Stderr, "keyref: source %q removed; its vault file was left in place\n", pos[0])
 		return 0
 	default:
-		return fatalf(2, "usage: keyref source <list|default|add|remove>")
+		if strings.HasPrefix(cmd, "-") {
+			return usageError("source", "unknown flag: %s", cmd)
+		}
+		return usageError("source", "unknown command %q", cmd)
 	}
 }
 
@@ -294,7 +324,7 @@ func cmdSource(args []string) int {
 func cmdInit(args []string) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to operate on")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "[--vault NAME]",
 		summary: "Create an encrypted local vault. The master key is stored in the OS keyring unless supplied through KEYREF_LOCAL_MASTER.",
 		groups: []flagGroup{
@@ -304,10 +334,16 @@ func cmdInit(args []string) int {
 			"keyref init",
 			"keyref init --vault team",
 		},
-	})
-	prepareHelp(fs, args)
-	if _, err := parseArgs(fs, args); err != nil {
-		return parseExit(err)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("init", err)
+	}
+	if len(rest) != 0 {
+		return usageError("init", "unexpected argument %q", rest[0])
 	}
 	p := mustPaths()
 	spec, err := source.Resolve(p, *sourceName)
@@ -315,7 +351,7 @@ func cmdInit(args []string) int {
 		return fatalf(1, "%v", err)
 	}
 	if spec.Kind != source.KindLocal {
-		return fatalf(2, "init creates a local vault; the paired vault is created on iOS")
+		return usageError("init", "init creates a local vault; the paired vault is created on iOS")
 	}
 	if _, err := os.Stat(spec.Path); err == nil {
 		return fatalf(1, "local source %q already has a vault at %s; refusing to overwrite it", spec.Name, spec.Path)
@@ -353,7 +389,7 @@ func cmdSet(args []string) int {
 	loginURL := fs.String("url", "", "login URL (requires --username)")
 	fs.Var(&expectedCommands, "expect-command", "name an expected local consumer command for warnings (repeatable)")
 	fs.Var(&allowHosts, "allow-host", "allow hosts of HTTP(S) URLs passed in argv (repeatable)")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "<ref> [flags]",
 		summary: "Store a credential from stdin or an SSH private key file.\nStore a username + password pair as ONE --type login item (do not split into two secrets).\nStore an SSH password or private key as ONE --type ssh item.",
 		groups: []flagGroup{
@@ -369,21 +405,26 @@ func cmdSet(args []string) int {
 			"keyref set prod --type ssh --auth password --host prod.example.com --username deploy < password-file",
 			"keyref set prod --type ssh --auth key --host prod.example.com --username deploy --key-file ~/.ssh/id_ed25519",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("set", err)
 	}
-	if len(rest) != 1 {
-		return fatalf(2, "usage: keyref set <ref> [flags] (see keyref set --help)")
+	if len(rest) == 0 {
+		return usageError("set", "missing required argument <ref>")
+	}
+	if len(rest) > 1 {
+		return usageError("set", "unexpected argument %q", rest[1])
 	}
 	ref := rest[0]
 	if !local.ValidRef(ref) {
-		return fatalf(2, "invalid ref %q: a ref is one lowercase letter, or 2-64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit", ref)
+		return usageError("set", "invalid ref %q: a ref is one lowercase letter, or 2-64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit", ref)
 	}
 	if *entryType != "" && *entryType != "secret" && *entryType != "login" && *entryType != "ssh" {
-		return fatalf(2, "--type must be secret, login, or ssh")
+		return usageError("set", "--type must be secret, login, or ssh")
 	}
 	opts := local.PutOptions{Description: *description, AllowedHosts: allowHosts, ExpectedCommands: expectedCommands, AllowArgv: *allowArgv, URL: *loginURL}
 	visited := make(map[string]bool)
@@ -391,62 +432,62 @@ func cmdSet(args []string) int {
 	isSSH := *entryType == "ssh"
 	hasSSHFlags := visited["auth"] || visited["host"] || visited["port"] || visited["key-file"]
 	if (isSSH || hasSSHFlags) && visited["url"] {
-		return fatalf(2, "--url cannot be combined with SSH credentials")
+		return usageError("set", "--url cannot be combined with SSH credentials")
 	}
 	if hasSSHFlags && !isSSH {
-		return fatalf(2, "SSH flags require --type ssh")
+		return usageError("set", "SSH flags require --type ssh")
 	}
 	if *port < 0 || *port > 65535 {
-		return fatalf(2, "--port must be between 0 and 65535")
+		return usageError("set", "--port must be between 0 and 65535")
 	}
 	if visited["username"] {
 		opts.Username = username
 	}
 	if *entryType == "secret" && (opts.Username != nil || *loginURL != "") {
-		return fatalf(2, "--type secret cannot be combined with login flags")
+		return usageError("set", "--type secret cannot be combined with login flags")
 	}
 	if *entryType == "login" && opts.Username == nil {
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return fatalf(2, "--type login requires --username when stdin is not a terminal (example: keyref set <ref> --type login --username USER < password-file)")
+			return usageError("set", "--type login requires --username when stdin is not a terminal (example: keyref set <ref> --type login --username USER < password-file)")
 		}
 		fmt.Fprint(os.Stderr, "username: ")
 		name, err := readTerminalLine(os.Stdin)
 		if err != nil {
-			return fatalf(2, "could not read username")
+			return usageError("set", "could not read username")
 		}
 		opts.Username = &name
 	}
 	if opts.Username == nil && *loginURL != "" {
-		return fatalf(2, "--url requires --username (example: keyref set <ref> --type login --username USER --url URL)")
+		return usageError("set", "--url requires --username (example: keyref set <ref> --type login --username USER --url URL)")
 	}
 	p := mustPaths()
 	if isSSH {
 		sel, err := source.ResolveSelection(p, *sourceName)
 		if err != nil {
-			return fatalf(2, "%v", err)
+			return usageError("set", "%v", err)
 		}
 		if (sel.Explicit || sel.SavedDefault) && sel.Spec.Kind != source.KindLocal {
-			return fatalf(2, "SSH credentials are supported on local vaults")
+			return usageError("set", "SSH credentials are supported on local vaults")
 		}
 	}
 	spec, client, err := writableSource(p, *sourceName)
 	if err != nil {
-		return fatalf(2, "%v", err)
+		return usageError("set", "%v", err)
 	}
 	if client != nil {
 		defer clear(client.session.VaultKey)
 		if isSSH {
-			return fatalf(2, "SSH credentials are supported on local vaults")
+			return usageError("set", "SSH credentials are supported on local vaults")
 		}
 		if len(allowHosts) > 0 || len(expectedCommands) > 0 || *allowArgv || opts.Username != nil || *loginURL != "" {
-			return fatalf(2, "local policy and login flags are available for local sources")
+			return usageError("set", "local policy and login flags are available for local sources")
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		return client.putFromStdin(ctx, ref, *raw, opts.Description)
 	}
 	if spec.Kind != source.KindLocal {
-		return fatalf(2, "the paired vault is read-only for the CLI; create or edit items on iOS")
+		return usageError("set", "the paired vault is read-only for the CLI; create or edit items on iOS")
 	}
 	vault, err := openLocal(p, spec)
 	if err != nil {
@@ -510,8 +551,7 @@ func plainSecretSetTip(ref string) string {
 func cmdRename(args []string) int {
 	fs := flag.NewFlagSet("rename", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "local vault to operate on")
-	const usage = "usage: keyref rename <old-ref> <new-ref> [--vault NAME]"
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "<old-ref> <new-ref> [--vault NAME]",
 		summary: "Rename an entry in one local vault. The destination must be unused.",
 		groups: []flagGroup{
@@ -520,21 +560,26 @@ func cmdRename(args []string) int {
 		examples: []string{
 			"keyref rename old-api-key new-api-key --vault local",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("rename", err)
 	}
-	if len(rest) != 2 {
-		return fatalf(2, "%s", usage)
+	if len(rest) < 2 {
+		return usageError("rename", "missing required argument <old-ref> <new-ref>")
+	}
+	if len(rest) > 2 {
+		return usageError("rename", "unexpected argument %q", rest[2])
 	}
 	oldRef, newRef := rest[0], rest[1]
 	if !local.ValidRef(newRef) {
-		return fatalf(2, "invalid destination ref: use 1–64 lowercase letters, digits and hyphens, starting with a letter and ending with a letter or digit")
+		return usageError("rename", "invalid destination ref: use 1–64 lowercase letters, digits and hyphens, starting with a letter and ending with a letter or digit")
 	}
 	if oldRef == newRef {
-		return fatalf(2, "the source and destination refs must differ")
+		return usageError("rename", "the source and destination refs must differ")
 	}
 	p := mustPaths()
 	spec, err := source.Resolve(p, *sourceName)
@@ -542,7 +587,7 @@ func cmdRename(args []string) int {
 		return fatalf(1, "%v", err)
 	}
 	if spec.Kind != source.KindLocal {
-		return fatalf(2, "rename is only supported on local vaults; select one with --vault NAME")
+		return usageError("rename", "rename is only supported on local vaults; select one with --vault NAME")
 	}
 	vault, err := openLocal(p, spec)
 	if err != nil {
@@ -555,7 +600,7 @@ func cmdRename(args []string) int {
 	case errors.Is(err, local.ErrEntryExists):
 		return fatalf(1, "destination ref %q already exists in source %q", newRef, spec.Name)
 	case errors.Is(err, local.ErrInvalidRef):
-		return fatalf(2, "invalid source ref")
+		return usageError("rename", "invalid source ref")
 	case err != nil:
 		return fatalf(1, "%v", err)
 	}
@@ -566,7 +611,7 @@ func cmdRename(args []string) int {
 func cmdDelete(args []string) int {
 	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to operate on")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "<ref> [--vault NAME]",
 		summary: "Delete an entry from a local or remote vault.",
 		groups: []flagGroup{
@@ -575,14 +620,19 @@ func cmdDelete(args []string) int {
 		examples: []string{
 			"keyref delete old-api-key --vault local",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("delete", err)
 	}
-	if len(rest) != 1 {
-		return fatalf(2, "usage: keyref delete <ref> [--vault NAME]")
+	if len(rest) == 0 {
+		return usageError("delete", "missing required argument <ref>")
+	}
+	if len(rest) > 1 {
+		return usageError("delete", "unexpected argument %q", rest[1])
 	}
 	p := mustPaths()
 	spec, err := source.Resolve(p, *sourceName)
@@ -592,7 +642,7 @@ func cmdDelete(args []string) int {
 	if spec.Kind == source.KindRemote {
 		ref := rest[0]
 		if !local.ValidRef(ref) {
-			return fatalf(2, "invalid remote ref")
+			return usageError("delete", "invalid remote ref")
 		}
 		c, err := loadRemoteSource(p)
 		if err != nil {
@@ -609,7 +659,7 @@ func cmdDelete(args []string) int {
 		return 0
 	}
 	if spec.Kind != source.KindLocal {
-		return fatalf(2, "the paired vault is read-only for the CLI; delete items on iOS")
+		return usageError("delete", "the paired vault is read-only for the CLI; delete items on iOS")
 	}
 	vault, err := openLocal(p, spec)
 	if err != nil {

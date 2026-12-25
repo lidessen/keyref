@@ -195,3 +195,19 @@ func TestArgvPlaceholders(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHEnvConflictReservedVariables(t *testing.T) {
+	for _, name := range []string{
+		"KEYREF_ASKPASS_SOCK", "KEYREF_ASKPASS_TOKEN", "SSH_AUTH_SOCK",
+		"SSH_ASKPASS_REQUIRE", "DISPLAY",
+	} {
+		if !sshEnvConflict(name) {
+			t.Errorf("%s must conflict with an SSH broker", name)
+		}
+	}
+	for _, name := range []string{"PATH", "HOME", "SSH_ASKPASS", "SSH_CONNECTION"} {
+		if sshEnvConflict(name) {
+			t.Errorf("%s must not conflict with an SSH broker", name)
+		}
+	}
+}

@@ -1,0 +1,363 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lidessen/keyref/cli/internal/cache"
+	"github.com/lidessen/keyref/cli/internal/config"
+	"github.com/lidessen/keyref/cli/internal/pair"
+	"github.com/lidessen/keyref/cli/internal/session"
+	"github.com/lidessen/keyref/cli/internal/source"
+	"github.com/lidessen/keyref/lib/exitcode"
+)
+
+func invokeDispatch(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout, os.Stderr = outW, errW
+	code := -1
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if fe, ok := r.(fatalExit); ok {
+					code = fe.code
+					return
+				}
+				panic(r)
+			}
+		}()
+		code = dispatch(args[0], args[1:])
+	}()
+	outW.Close()
+	errW.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	out, _ := io.ReadAll(outR)
+	outR.Close()
+	errOut, _ := io.ReadAll(errR)
+	errR.Close()
+	return code, string(out), string(errOut)
+}
+
+func isolatedEnv(t *testing.T) (home, keyring string) {
+	t.Helper()
+	base := t.TempDir()
+	home = filepath.Join(base, "home")
+	keyring = filepath.Join(base, "keyring")
+	t.Setenv("KEYREF_HOME", home)
+	t.Setenv("KEYREF_KEYRING_DIR", keyring)
+	t.Setenv("KEYREF_SOURCE", "")
+	t.Setenv("KEYREF_SERVER", "")
+	return home, keyring
+}
+
+func TestRootMissingAndUnknownCommandAreConcise(t *testing.T) {
+	home, keyring := isolatedEnv(t)
+	out, stderr := sshTestInvoke(t, nil, 2)
+	if out != "" || stderr != "keyref: missing command\nRun \"keyref --help\" for usage.\n" {
+		t.Fatalf("missing command output = (%q, %q)", out, stderr)
+	}
+	out, stderr = sshTestInvoke(t, nil, 2, "bogus")
+	if out != "" || stderr != "keyref: unknown command \"bogus\"\nRun \"keyref --help\" for usage.\n" {
+		t.Fatalf("unknown command output = (%q, %q)", out, stderr)
+	}
+	for _, p := range []string{home, keyring} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("root error touched %s: %v", p, err)
+		}
+	}
+}
+
+func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		cmd  string
+	}{
+		{"get unknown flag", []string{"get", "--bogus"}, "get"},
+		{"get missing ref", []string{"get"}, "get"},
+		{"get extra arg", []string{"get", "one", "two"}, "get"},
+		{"set missing ref", []string{"set"}, "set"},
+		{"set unknown flag", []string{"set", "--bogus"}, "set"},
+		{"list unknown flag", []string{"list", "--bogus"}, "list"},
+		{"list extra arg", []string{"list", "extra"}, "list"},
+		{"status unknown flag", []string{"status", "--bogus"}, "status"},
+		{"lock extra arg", []string{"lock", "extra"}, "lock"},
+		{"unlock extra arg", []string{"unlock", "extra"}, "unlock"},
+		{"rename missing args", []string{"rename", "only-old"}, "rename"},
+		{"delete missing ref", []string{"delete"}, "delete"},
+		{"doctor extra arg", []string{"doctor", "extra"}, "doctor"},
+		{"mcp extra arg", []string{"mcp", "extra"}, "mcp"},
+		{"update extra arg", []string{"update", "extra"}, "update"},
+		{"push unknown flag", []string{"push", "--bogus"}, "push"},
+		{"pull extra selection", []string{"pull", "--all", "one"}, "pull"},
+		{"init extra arg", []string{"init", "extra"}, "init"},
+		{"init unknown flag", []string{"init", "--bogus"}, "init"},
+		{"pair extra arg", []string{"pair", "extra"}, "pair"},
+		{"pair invalid kind", []string{"pair", "--kind", "bad"}, "pair"},
+		{"session extra arg", []string{"session", "extra"}, "session"},
+		{"sync extra arg", []string{"sync", "extra"}, "sync"},
+		{"version extra arg", []string{"version", "extra"}, "version"},
+		{"version unknown flag", []string{"version", "--bogus"}, "version"},
+		{"decider missing command", []string{"decider"}, "decider"},
+		{"decider unknown command", []string{"decider", "bogus"}, "decider"},
+		{"decider unknown flag", []string{"decider", "--bogus"}, "decider"},
+		{"decider run extra arg", []string{"decider", "run", "--review-api", "https://example.test", "extra"}, "decider run"},
+		{"decider run unknown flag", []string{"decider", "run", "--bogus"}, "decider run"},
+		{"decider run missing review api", []string{"decider", "run"}, "decider run"},
+		{"source missing command", []string{"source"}, "source"},
+		{"source unknown command", []string{"source", "bogus"}, "source"},
+		{"source unknown flag", []string{"source", "--bogus"}, "source"},
+		{"source list extra arg", []string{"source", "list", "extra"}, "source list"},
+		{"source default extra arg", []string{"source", "default", "one", "two"}, "source default"},
+		{"source add missing name", []string{"source", "add"}, "source add"},
+		{"source add unknown flag", []string{"source", "add", "--bogus"}, "source add"},
+		{"source remove missing name", []string{"source", "remove"}, "source remove"},
+		{"remote missing command", []string{"remote"}, "remote"},
+		{"remote unknown command", []string{"remote", "bogus"}, "remote"},
+		{"remote unknown flag", []string{"remote", "--bogus"}, "remote"},
+		{"remote login unknown flag", []string{"remote", "login", "--bogus"}, "remote login"},
+		{"remote login extra arg", []string{"remote", "login", "https://a.test", "https://b.test"}, "remote login"},
+		{"remote login invalid origin", []string{"remote", "login", "http://insecure.example"}, "remote login"},
+		{"remote logout extra arg", []string{"remote", "logout", "extra"}, "remote logout"},
+		{"remote status extra arg", []string{"remote", "status", "extra"}, "remote status"},
+		{"remote list extra arg", []string{"remote", "list", "extra"}, "remote list"},
+		{"remote get missing ref", []string{"remote", "get"}, "remote get"},
+		{"remote get invalid ref", []string{"remote", "get", "BAD_REF"}, "remote get"},
+		{"remote get unknown flag", []string{"remote", "get", "--bogus"}, "remote get"},
+		{"remote set missing ref", []string{"remote", "set"}, "remote set"},
+		{"remote set unknown flag", []string{"remote", "set", "--bogus"}, "remote set"},
+		{"remote delete missing ref", []string{"remote", "delete"}, "remote delete"},
+		{"remote exec missing env", []string{"remote", "exec", "--", "cmd"}, "remote exec"},
+		{"remote exec missing command", []string{"remote", "exec", "--env", "X=ref", "--"}, "remote exec"},
+		{"remote exec unknown flag", []string{"remote", "exec", "--bogus"}, "remote exec"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, keyring := isolatedEnv(t)
+			code, out, stderr := invokeDispatch(t, tc.args...)
+			if code != 2 {
+				t.Fatalf("exit %d, want 2; stdout %q stderr %q", code, out, stderr)
+			}
+			if out != "" {
+				t.Fatalf("usage error wrote stdout: %q", out)
+			}
+			lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("usage error must be exactly two lines, got %q", stderr)
+			}
+			if !strings.HasPrefix(lines[0], "keyref "+tc.cmd+": ") {
+				t.Fatalf("first line = %q, want prefix %q", lines[0], "keyref "+tc.cmd+": ")
+			}
+			wantHint := "Run \"keyref " + tc.cmd + " --help\" for usage."
+			if lines[1] != wantHint {
+				t.Fatalf("second line = %q, want %q", lines[1], wantHint)
+			}
+			for _, banned := range []string{"usage: keyref", "credential types:", "examples:"} {
+				if strings.Contains(stderr, banned) {
+					t.Fatalf("usage error dumped help (%q): %q", banned, stderr)
+				}
+			}
+			for _, p := range []string{home, keyring} {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("validation failure touched %s: %v", p, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMultiLevelHelpSharesCommandDefinitions(t *testing.T) {
+	routes := [][]string{
+		{"version"}, {"server"}, {"pair"}, {"session"}, {"sync"}, {"init"},
+		{"set"}, {"import-env"}, {"rename"}, {"delete"}, {"list"}, {"get"},
+		{"status"}, {"lock"}, {"unlock"}, {"ssh"}, {"exec"}, {"doctor"},
+		{"mcp"}, {"update"}, {"push"}, {"pull"}, {"decider"}, {"decider", "run"},
+		{"source"}, {"source", "list"}, {"source", "default"}, {"source", "add"}, {"source", "remove"},
+		{"remote"}, {"remote", "login"}, {"remote", "logout"}, {"remote", "status"},
+		{"remote", "list"}, {"remote", "get"}, {"remote", "set"}, {"remote", "delete"}, {"remote", "exec"},
+	}
+	for _, route := range routes {
+		name := strings.Join(route, " ")
+		t.Run(name, func(t *testing.T) {
+			home, keyring := isolatedEnv(t)
+			code, out, stderr := invokeDispatch(t, append([]string{"help"}, route...)...)
+			if code != 0 || stderr != "" || !strings.Contains(out, "usage: keyref ") || !strings.Contains(out, "examples:") {
+				t.Fatalf("help %s: exit %d stdout %q stderr %q", name, code, out, stderr)
+			}
+			direct := append(append([]string{}, route[1:]...), "--help")
+			dcode, dout, dstderr := invokeDispatch(t, append([]string{route[0]}, direct...)...)
+			if dcode != 0 || dstderr != "" || dout != out {
+				t.Fatalf("help %s differs from --help: exit %d stderr %q", name, dcode, dstderr)
+			}
+			for _, p := range []string{home, keyring} {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("help %s touched %s: %v", name, p, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHelpRootAndUnknownPaths(t *testing.T) {
+	home, keyring := isolatedEnv(t)
+	code, out, stderr := invokeDispatch(t, "help")
+	if code != 0 || stderr != "" || !strings.Contains(out, "usage: keyref <command>") {
+		t.Fatalf("help: exit %d stdout %q stderr %q", code, out, stderr)
+	}
+	code, dout, dstderr := invokeDispatch(t, "--help")
+	if code != 0 || dstderr != "" || dout != out {
+		t.Fatalf("help differs from --help: exit %d stderr %q", code, dstderr)
+	}
+	for _, args := range [][]string{
+		{"help", "bogus"},
+		{"help", "__ssh-askpass"},
+		{"help", "get", "extra"},
+		{"help", "source", "bogus"},
+	} {
+		code, out, stderr := invokeDispatch(t, args...)
+		if code != 2 || out != "" {
+			t.Fatalf("%v: exit %d stdout %q stderr %q", args, code, out, stderr)
+		}
+		lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "keyref help: ") ||
+			lines[1] != "Run \"keyref help --help\" for usage." {
+			t.Fatalf("%v: unexpected error %q", args, stderr)
+		}
+	}
+	for _, p := range []string{home, keyring} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("help touched %s: %v", p, err)
+		}
+	}
+}
+
+func TestParseArgsAndHelpStopAtDashDash(t *testing.T) {
+	fs := flag.NewFlagSet("sample", flag.ContinueOnError)
+	value := fs.String("flag", "", "sample flag")
+	fs.SetOutput(io.Discard)
+	rest, err := parseArgs(fs, []string{"first", "--flag", "value", "--", "--help", "-x", "tail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"first", "--help", "-x", "tail"}
+	if strings.Join(rest, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("parseArgs = %q, want %q", rest, want)
+	}
+	if *value != "value" {
+		t.Fatalf("--flag = %q, want value", *value)
+	}
+	fs2 := flag.NewFlagSet("sample", flag.ContinueOnError)
+	prepareHelp(fs2, []string{"--", "--help"})
+	if fs2.Output() == os.Stdout {
+		t.Fatal("--help after -- was treated as keyref help")
+	}
+	help, _, after := scanArgs(fs2, []string{"--", "--help"})
+	if help || len(after) != 1 || after[0] != "--help" {
+		t.Fatalf("scanArgs after -- = (%v, %q)", help, after)
+	}
+}
+
+func TestDashDashPassthroughForExecAndSSH(t *testing.T) {
+	sshTestVault(t)
+	out, stderr := sshTestInvoke(t, nil, 0, "exec", "--dry-run", "--", "/bin/echo", "--help")
+	if !strings.Contains(out, "command policy: allowed") || strings.Contains(out, "usage: keyref exec") {
+		t.Fatalf("exec -- --help: stdout %q stderr %q", out, stderr)
+	}
+
+	binDir := t.TempDir()
+	fakeSSH := filepath.Join(binDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	sshTestInvoke(t, sshTestKey(t, false), 0, "set", "ssh-key", "--type", "ssh", "--auth", "key", "--host", "example.com", "--username", "alice")
+	out, stderr = sshTestInvoke(t, nil, 0, "ssh", "ssh-key", "--dry-run", "--", "--help")
+	if !strings.Contains(out, "command policy: allowed") || strings.Contains(out, "usage: keyref ssh") || strings.Contains(out, "usage: keyref exec") {
+		t.Fatalf("ssh -- --help: stdout %q stderr %q", out, stderr)
+	}
+}
+
+func TestRunExecCoreUsesResolvedPathsForLock(t *testing.T) {
+	mcpTestEnv(t)
+	dir := t.TempDir()
+	st, err := cache.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetKV(session.KVVaultID, []byte("vault-test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetKV(pair.KVOwnerSignPub, []byte("owner-test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lockFile := filepath.Join(dir, "locked")
+	if err := os.WriteFile(lockFile, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := config.Paths{
+		Dir:        dir,
+		ServerFile: filepath.Join(dir, "server.conf"),
+		CacheFile:  filepath.Join(dir, "cache.sqlite"),
+		LockFile:   lockFile,
+	}
+	spec := source.Spec{Name: source.SyncName, Kind: source.KindSync}
+	var stderr strings.Builder
+	code := runExecCore(execOptions{
+		DryRun: true,
+		Paths:  &p,
+		Spec:   &spec,
+		Argv:   []string{"/bin/true"},
+		Stdout: io.Discard,
+		Stderr: &stderr,
+	})
+	if code != exitcode.SessionLocked || !strings.Contains(stderr.String(), "session is locked") {
+		t.Fatalf("locked exec core: exit %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestUsageErrorsIncludeNoRawFlagOutput(t *testing.T) {
+	isolatedEnv(t)
+	fs := flag.NewFlagSet("sample", flag.ContinueOnError)
+	doc := commandHelp{summary: "sample command", examples: []string{"keyref sample"}}
+	if handleHelp(fs, doc, []string{"--bogus"}) {
+		t.Fatal("--bogus was treated as help")
+	}
+	if err := fs.Parse([]string{"--bogus"}); err == nil {
+		t.Fatal("unknown flag parsed without error")
+	}
+	if got := fs.Output(); got != io.Discard {
+		t.Fatalf("parse output = %v, want io.Discard", got)
+	}
+
+	oldErr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	code := parseError("sample", errors.New("flag provided but not defined: -bogus"))
+	w.Close()
+	os.Stderr = oldErr
+	raw, _ := io.ReadAll(r)
+	r.Close()
+	if code != 2 || string(raw) != "keyref sample: unknown flag: --bogus\nRun \"keyref sample --help\" for usage.\n" {
+		t.Fatalf("parseError = %d %q", code, raw)
+	}
+}

@@ -68,8 +68,7 @@ func protectedMain() (code int) {
 	defer recoverFatal(&code)
 
 	if len(os.Args) < 2 {
-		usage(os.Stderr)
-		return 2
+		return usageError("", "missing command")
 	}
 	return dispatch(os.Args[1], os.Args[2:])
 }
@@ -148,21 +147,34 @@ func dispatch(cmd string, args []string) int {
 	case "update":
 		return cmdUpdate(args)
 	case "version", "-v", "--version":
-		if showCommandHelp(flag.NewFlagSet("version", flag.ContinueOnError), args, commandHelp{
-			summary: "Print the installed Keyref version.", examples: []string{"keyref version", "keyref --version"},
-		}) {
-			return 0
-		}
-		fmt.Println("keyref", version)
-		return 0
-	case "help", "-h", "--help":
+		return cmdVersion(args)
+	case "help":
+		return cmdHelp(args)
+	case "-h", "--help":
 		usage(os.Stdout)
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "keyref: unknown command %q\n", cmd)
-		usage(os.Stderr)
-		return 2
+		return usageError("", "unknown command %q", cmd)
 	}
+}
+
+func cmdVersion(args []string) int {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	doc := commandHelp{
+		summary: "Print the installed Keyref version.", examples: []string{"keyref version", "keyref --version"},
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("version", err)
+	}
+	if len(rest) != 0 {
+		return usageError("version", "unexpected argument %q", rest[0])
+	}
+	fmt.Println("keyref", version)
+	return 0
 }
 
 func usage(w *os.File) {
@@ -298,12 +310,18 @@ func existingStoreReadOnly(p config.Paths) (*cache.Store, error) {
 // ---- server ----
 
 func cmdServer(args []string) int {
-	if showCommandHelp(flag.NewFlagSet("server", flag.ContinueOnError), args, commandHelp{
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	doc := commandHelp{
 		args: "[set <origin>]", summary: "Show or set the paired vault server origin.", examples: []string{"keyref server", "keyref server set https://sync.example.com"},
-	}) {
+	}
+	if handleHelp(fs, doc, args) {
 		return 0
 	}
-	if len(args) == 0 {
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("server", err)
+	}
+	if len(rest) == 0 {
 		p, err := config.Locate()
 		if err != nil {
 			return fatalf(1, "%v", err)
@@ -311,11 +329,17 @@ func cmdServer(args []string) int {
 		fmt.Println(config.Origin(p))
 		return 0
 	}
-	if args[0] != "set" || len(args) != 2 {
-		return fatalf(2, "usage: keyref server [set <origin>]")
+	if rest[0] != "set" {
+		return usageError("server", "unknown command %q", rest[0])
+	}
+	if len(rest) < 2 {
+		return usageError("server", "missing required argument <origin>")
+	}
+	if len(rest) > 2 {
+		return usageError("server", "unexpected argument %q", rest[2])
 	}
 	p := mustPaths()
-	if err := config.SetOrigin(p, args[1]); err != nil {
+	if err := config.SetOrigin(p, rest[1]); err != nil {
 		return fatalf(1, "%v", err)
 	}
 	fmt.Println(config.Origin(p))
@@ -329,23 +353,29 @@ func cmdPair(args []string) int {
 	name := fs.String("name", defaultDeviceName(), "device label shown on iOS")
 	printPayload := fs.Bool("print-payload", false, "also print the raw QR payload (debug/e2e)")
 	kind := fs.String("kind", "cli", "device kind announced in the QR: cli | decider")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args: "[flags]", summary: "Display the pairing QR code for an iOS owner vault.",
 		groups:   []flagGroup{{"Device", []string{"name LABEL", "kind cli|decider", "print-payload"}}},
 		examples: []string{"keyref pair --name workstation"},
-	})
-	prepareHelp(fs, args)
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("pair", err)
+	}
+	if len(rest) != 0 {
+		return usageError("pair", "unexpected argument %q", rest[0])
 	}
 	if *kind != "cli" && *kind != "decider" {
-		return fatalf(2, "--kind must be cli or decider")
+		return usageError("pair", "--kind must be cli or decider")
 	}
 	st := mustStore()
 	id := mustIdentity()
 	p := mustPaths()
 	cl := client.New(config.Origin(p), nil)
-	err := pair.Run(st, cl, id, pair.Options{
+	err = pair.Run(st, cl, id, pair.Options{
 		Name:         *name,
 		Kind:         *kind,
 		PrintPayload: *printPayload,
@@ -379,10 +409,17 @@ func defaultDeviceName() string {
 // cmdSession runs the challenge→token flow once and reports the
 // outcome (design.md §8.2); other commands do this lazily.
 func cmdSession(args []string) int {
-	if showCommandHelp(flag.NewFlagSet("session", flag.ContinueOnError), args, commandHelp{
-		args: "", summary: "Establish or refresh a paired vault session.", examples: []string{"keyref session"},
-	}) {
+	fs := flag.NewFlagSet("session", flag.ContinueOnError)
+	doc := commandHelp{args: "", summary: "Establish or refresh a paired vault session.", examples: []string{"keyref session"}}
+	if handleHelp(fs, doc, args) {
 		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("session", err)
+	}
+	if len(rest) != 0 {
+		return usageError("session", "unexpected argument %q", rest[0])
 	}
 	st := mustStore()
 	id := mustIdentity()
@@ -411,10 +448,17 @@ func cmdSession(args []string) int {
 // ---- sync ----
 
 func cmdSync(args []string) int {
-	if showCommandHelp(flag.NewFlagSet("sync", flag.ContinueOnError), args, commandHelp{
-		args: "", summary: "Pull authorized ciphertext changes from the paired vault.", examples: []string{"keyref sync"},
-	}) {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	doc := commandHelp{args: "", summary: "Pull authorized ciphertext changes from the paired vault.", examples: []string{"keyref sync"}}
+	if handleHelp(fs, doc, args) {
 		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("sync", err)
+	}
+	if len(rest) != 0 {
+		return usageError("sync", "unexpected argument %q", rest[0])
 	}
 	st := mustStore()
 	id := mustIdentity()
@@ -448,7 +492,7 @@ func cmdList(args []string) int {
 	sourceName := fs.String("vault", "", "vault to operate on")
 	entryType := fs.String("type", "", "filter by entry type")
 	entryURL := fs.String("url", "", "filter by URL or hostname")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "[flags]",
 		summary: "List masked metadata across configured vaults. Filter by credential type (secret, login, ssh) or hostname.",
 		groups: []flagGroup{
@@ -460,14 +504,19 @@ func cmdList(args []string) int {
 			"keyref list --type login --url example.com",
 			"keyref list --type ssh --vault local --format json",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("list", err)
 	}
-	if len(rest) != 0 || (*format != "text" && *format != "json") {
-		return fatalf(2, "usage: keyref list [--format text|json] [--vault NAME] [--type TYPE] [--url HOST]")
+	if len(rest) != 0 {
+		return usageError("list", "unexpected argument %q", rest[0])
+	}
+	if *format != "text" && *format != "json" {
+		return usageError("list", "--format must be text or json")
 	}
 	var filter listFilter
 	fs.Visit(func(f *flag.Flag) {
@@ -582,7 +631,7 @@ func cmdGet(args []string) int {
 	format := fs.String("format", "text", "masked metadata as text or json")
 	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local and remote; incompatible with --format json)")
 	sourceName := fs.String("vault", "", "vault to operate on")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "<ref> [flags]",
 		summary: "Show an item’s masked metadata. Use its ref with keyref exec to inject credentials.",
 		groups: []flagGroup{
@@ -593,20 +642,25 @@ func cmdGet(args []string) int {
 			"keyref get acme --format json",
 			"keyref get prod --vault local",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("get", err)
 	}
-	if len(rest) != 1 {
-		return fatalf(2, "usage: keyref get <ref> [--format text|json | --reveal] [--vault NAME]")
+	if len(rest) == 0 {
+		return usageError("get", "missing required argument <ref>")
+	}
+	if len(rest) > 1 {
+		return usageError("get", "unexpected argument %q", rest[1])
 	}
 	if *format != "text" && *format != "json" {
-		return fatalf(2, "--format must be text or json")
+		return usageError("get", "--format must be text or json")
 	}
 	if *reveal && *format == "json" {
-		return fatalf(2, "--reveal writes raw bytes and cannot be combined with --format json")
+		return usageError("get", "--reveal writes raw bytes and cannot be combined with --format json")
 	}
 	ref := rest[0]
 	p, err := config.Locate()
@@ -627,7 +681,7 @@ func cmdGet(args []string) int {
 		return runRemoteGet(p, ref, *format, *reveal)
 	}
 	if *reveal {
-		return fatalf(2, "--reveal is not available on the paired vault: the CLI never prints a synced secret")
+		return usageError("get", "--reveal is not available on the paired vault: the CLI never prints a synced secret")
 	}
 	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
@@ -678,7 +732,7 @@ func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	vault := fs.String("vault", "", "vault to inspect")
 	all := fs.Bool("all", false, "report every configured source")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "[--vault NAME | --all]",
 		summary: "Report vault and session status.",
 		groups: []flagGroup{
@@ -688,14 +742,16 @@ func cmdStatus(args []string) int {
 			"keyref status --vault local",
 			"keyref status --all",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("status", err)
 	}
 	if len(rest) != 0 {
-		return fatalf(2, "usage: keyref status [--vault NAME] [--all]")
+		return usageError("status", "unexpected argument %q", rest[0])
 	}
 	var hasVault bool
 	fs.Visit(func(f *flag.Flag) {
@@ -704,7 +760,7 @@ func cmdStatus(args []string) int {
 		}
 	})
 	if *all && hasVault {
-		return fatalf(2, "--all cannot be combined with --vault")
+		return usageError("status", "--all cannot be combined with --vault")
 	}
 	p, err := config.Locate()
 	if err != nil {
@@ -867,14 +923,15 @@ func shortID(id string) string {
 
 func cmdLock(args []string) int {
 	fs := flag.NewFlagSet("lock", flag.ContinueOnError)
-	setCommandUsage(fs, commandHelp{summary: "Block credential unwrapping until Keyref is unlocked.", examples: []string{"keyref lock"}})
-	prepareHelp(fs, args)
+	if handleHelp(fs, commandHelp{summary: "Block credential unwrapping until Keyref is unlocked.", examples: []string{"keyref lock"}}, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("lock", err)
 	}
 	if len(rest) != 0 {
-		return fatalf(2, "usage: keyref lock")
+		return usageError("lock", "unexpected argument %q", rest[0])
 	}
 	// The flag is a plain file in the data directory, not a row in the
 	// sync cache: a local source must not depend on sync state (design
@@ -888,14 +945,15 @@ func cmdLock(args []string) int {
 
 func cmdUnlock(args []string) int {
 	fs := flag.NewFlagSet("unlock", flag.ContinueOnError)
-	setCommandUsage(fs, commandHelp{summary: "Restore credential unwrapping.", examples: []string{"keyref unlock"}})
-	prepareHelp(fs, args)
+	if handleHelp(fs, commandHelp{summary: "Restore credential unwrapping.", examples: []string{"keyref unlock"}}, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("unlock", err)
 	}
 	if len(rest) != 0 {
-		return fatalf(2, "usage: keyref unlock")
+		return usageError("unlock", "unexpected argument %q", rest[0])
 	}
 	if err := os.Remove(mustPaths().LockFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fatalf(1, "%v", err)
@@ -927,7 +985,7 @@ func cmdExec(args []string) int {
 	fs.Var(&replies, "reply", "REGEX=REF type REF into the pty input when REGEX matches the pre-redaction output (needs --pty and an approval item)")
 	timeoutSecs := fs.Int64("timeout", 120, "approval wait timeout in seconds (approval items)")
 	sourceName := fs.String("vault", "", "vault to operate on")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "[flags] -- <argv>",
 		summary: "Inject credentials into a trusted child via environment, stdin, file descriptors, a PTY, or approved argv placeholders.\nSelect login fields as REF.username / REF.password, or use --stdin-login REF for two stdin lines.\nUse --ssh REF for a local SSH credential via an ephemeral agent or askpass.",
 		groups: []flagGroup{
@@ -942,17 +1000,16 @@ func cmdExec(args []string) int {
 			"keyref exec --ssh prod -- ssh deploy@prod.example.com uptime",
 			"keyref exec --stdin-login acme -- /opt/acme/bin/login",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+		return parseError("exec", err)
 	}
 	argv := fs.Args()
-	if len(argv) > 0 && argv[0] == "--" {
-		argv = argv[1:]
-	}
 	if len(argv) == 0 {
-		return fatalf(2, "usage: keyref exec [flags] -- <argv>")
+		return usageError("exec", "missing command after --")
 	}
 	var loginRef string
 	if len(loginRefs) > 0 {
@@ -1791,34 +1848,52 @@ func (m *multiFlag) Set(v string) error {
 // start without a review API: the design makes the review mandatory and
 // forbids a "nothing could check, so approve" branch.
 func cmdDecider(args []string) int {
-	const usage = "usage: keyref decider run --review-api <url> [--once] [--interval 3s]"
+	doc := commandHelp{
+		args:     "run --review-api <url> [--once] [--interval 3s]",
+		summary:  "Review SMS approval requests within the owner's delegation policy. A review API is required.",
+		groups:   []flagGroup{{"Review", []string{"review-api URL", "once", "interval DURATION"}}},
+		examples: []string{"keyref decider run --review-api https://review.example.com --once"},
+	}
 	if len(args) == 0 {
-		return fatalf(2, "%s", usage)
+		return usageError("decider", "missing command")
+	}
+	if args[0] == "-h" || args[0] == "--help" {
+		fs := flag.NewFlagSet("decider", flag.ContinueOnError)
+		fs.String("review-api", "", "decision API URL (mandatory)")
+		fs.Bool("once", false, "run one poll cycle and exit")
+		fs.Duration("interval", 3*time.Second, "poll interval (>= 2s, the server's polling floor)")
+		if handleHelp(fs, doc, args[:1]) {
+			return 0
+		}
+	}
+	if args[0] != "run" {
+		if strings.HasPrefix(args[0], "-") {
+			return usageError("decider", "unknown flag: %s", args[0])
+		}
+		return usageError("decider", "unknown command %q", args[0])
 	}
 	fs := flag.NewFlagSet("decider run", flag.ContinueOnError)
 	reviewAPI := fs.String("review-api", "", "decision API URL (mandatory)")
 	once := fs.Bool("once", false, "run one poll cycle and exit")
 	interval := fs.Duration("interval", 3*time.Second, "poll interval (>= 2s, the server's polling floor)")
-	doc := commandHelp{
+	runDoc := commandHelp{
 		args:     "--review-api <url> [--once] [--interval 3s]",
-		summary:  "Review SMS approval requests within the owner's delegation policy. A review API is required.",
-		groups:   []flagGroup{{"Review", []string{"review-api URL", "once", "interval DURATION"}}},
-		examples: []string{"keyref decider run --review-api https://review.example.com --once"},
+		summary:  doc.summary,
+		groups:   doc.groups,
+		examples: doc.examples,
 	}
-	if args[0] != "run" {
-		if showCommandHelp(fs, args[:1], doc) {
-			return 0
-		}
-		return fatalf(2, "%s", usage)
+	if handleHelp(fs, runDoc, args[1:]) {
+		return 0
 	}
-	setCommandUsage(fs, doc)
-	prepareHelp(fs, args[1:])
-	if err := fs.Parse(args[1:]); err != nil {
-		return parseExit(err)
+	rest, err := parseArgs(fs, args[1:])
+	if err != nil {
+		return parseError("decider run", err)
+	}
+	if len(rest) != 0 {
+		return usageError("decider run", "unexpected argument %q", rest[0])
 	}
 	if *reviewAPI == "" {
-		fmt.Fprintln(os.Stderr, "keyref: --review-api is required: the review gate cannot be disabled (design §14.8)")
-		return 2
+		return usageError("decider run", "--review-api is required: the review gate cannot be disabled (design §14.8)")
 	}
 	if *interval < 2*time.Second {
 		*interval = 2 * time.Second

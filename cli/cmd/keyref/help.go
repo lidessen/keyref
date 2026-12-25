@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -26,7 +27,10 @@ func setCommandUsage(fs *flag.FlagSet, doc commandHelp) {
 }
 
 func (doc commandHelp) write(fs *flag.FlagSet) {
-	w := fs.Output()
+	doc.writeTo(fs.Output(), fs)
+}
+
+func (doc commandHelp) writeTo(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintf(w, "usage: keyref %s\n%s\n", strings.TrimSpace(fs.Name()+" "+doc.args), doc.summary)
 	width := 0
 	for _, group := range doc.groups {
@@ -47,14 +51,82 @@ func (doc commandHelp) write(fs *flag.FlagSet) {
 	}
 }
 
+// handleHelp prints the command's help to stdout and returns true when
+// the arguments request it. Otherwise it configures the flag set so
+// parsing errors never print raw flag output or the full help screen.
+func handleHelp(fs *flag.FlagSet, doc commandHelp, args []string) bool {
+	setCommandUsage(fs, doc)
+	help, _, _ := scanArgs(fs, args)
+	if !help {
+		fs.SetOutput(io.Discard)
+		fs.Usage = func() {}
+		return false
+	}
+	fs.SetOutput(os.Stdout)
+	doc.write(fs)
+	return true
+}
+
 // showCommandHelp handles explicit help for commands that dispatch by
 // positional arguments or need to answer before opening a vault.
 func showCommandHelp(fs *flag.FlagSet, args []string, doc commandHelp) bool {
-	prepareHelp(fs, args)
-	if fs.Output() != os.Stdout {
-		return false
+	return handleHelp(fs, doc, args)
+}
+
+// helpRoutes maps "keyref help <path>" to the command that owns that
+// help definition. Routing to the command with --help keeps one source
+// of truth for every help screen and never runs business logic.
+var helpRoutes = map[string][]string{
+	"version":        {"version"},
+	"server":         {"server"},
+	"pair":           {"pair"},
+	"session":        {"session"},
+	"sync":           {"sync"},
+	"init":           {"init"},
+	"set":            {"set"},
+	"import-env":     {"import-env"},
+	"rename":         {"rename"},
+	"delete":         {"delete"},
+	"list":           {"list"},
+	"get":            {"get"},
+	"status":         {"status"},
+	"lock":           {"lock"},
+	"unlock":         {"unlock"},
+	"ssh":            {"ssh"},
+	"exec":           {"exec"},
+	"doctor":         {"doctor"},
+	"mcp":            {"mcp"},
+	"update":         {"update"},
+	"push":           {"push"},
+	"pull":           {"pull"},
+	"decider":        {"decider"},
+	"decider run":    {"decider", "run"},
+	"source":         {"source"},
+	"source list":    {"source", "list"},
+	"source default": {"source", "default"},
+	"source add":     {"source", "add"},
+	"source remove":  {"source", "remove"},
+	"remote":         {"remote"},
+	"remote login":   {"remote", "login"},
+	"remote logout":  {"remote", "logout"},
+	"remote status":  {"remote", "status"},
+	"remote list":    {"remote", "list"},
+	"remote get":     {"remote", "get"},
+	"remote set":     {"remote", "set"},
+	"remote delete":  {"remote", "delete"},
+	"remote exec":    {"remote", "exec"},
+}
+
+func cmdHelp(args []string) int {
+	if len(args) == 0 || (len(args) == 1 && (args[0] == "-h" || args[0] == "--help")) {
+		usage(os.Stdout)
+		return 0
 	}
-	setCommandUsage(fs, doc)
-	fs.Usage()
-	return true
+	key := strings.Join(args, " ")
+	route, ok := helpRoutes[key]
+	if !ok {
+		return usageError("help", "unknown command %q", key)
+	}
+	invoke := append(append([]string{}, route[1:]...), "--help")
+	return dispatch(route[0], invoke)
 }

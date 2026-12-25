@@ -55,17 +55,17 @@ func readSSHCredential(opts *local.PutOptions, visited map[string]bool, keyFile 
 		case interactive:
 			opts.SSHAuth = promptSSHField("SSH auth", "ssh auth (password/key): ")
 		default:
-			panic(fatalExit{fatalf(2, "--type ssh requires --auth password|key (or --key-file) when stdin is not a terminal")})
+			panic(fatalExit{usageError("set", "--type ssh requires --auth password|key (or --key-file) when stdin is not a terminal")})
 		}
 	}
 	if opts.SSHAuth != "password" && opts.SSHAuth != "key" {
-		panic(fatalExit{fatalf(2, "--auth must be password or key")})
+		panic(fatalExit{usageError("set", "--auth must be password or key")})
 	}
 	if opts.SSHAuth == "password" && keyFile != "" {
-		panic(fatalExit{fatalf(2, "--key-file requires --auth key")})
+		panic(fatalExit{usageError("set", "--key-file requires --auth key")})
 	}
 	if opts.SSHAuth == "key" && interactive && keyFile == "" {
-		panic(fatalExit{fatalf(2, "pass --key-file PATH or pipe the private key on stdin")})
+		panic(fatalExit{usageError("set", "pass --key-file PATH or pipe the private key on stdin")})
 	}
 	if interactive {
 		if !visited["host"] {
@@ -80,7 +80,7 @@ func readSSHCredential(opts *local.PutOptions, visited map[string]bool, keyFile 
 			if port := promptSSHField("port", "port (optional): "); port != "" {
 				n, err := strconv.Atoi(port)
 				if err != nil || n < 0 || n > 65535 {
-					panic(fatalExit{fatalf(2, "--port must be between 0 and 65535")})
+					panic(fatalExit{usageError("set", "--port must be between 0 and 65535")})
 				}
 				opts.Port = n
 			}
@@ -100,7 +100,7 @@ func readSSHCredential(opts *local.PutOptions, visited map[string]bool, keyFile 
 
 	value, err := readSSHKey(keyFile)
 	if err != nil {
-		panic(fatalExit{fatalf(2, "%v", err)})
+		panic(fatalExit{usageError("set", "%v", err)})
 	}
 	// Keep ownership here until parsing and any terminal read succeed.
 	keep := false
@@ -115,7 +115,7 @@ func readSSHCredential(opts *local.PutOptions, visited map[string]bool, keyFile 
 	case errors.As(err, &missing):
 		opts.Passphrase = readSSHKeyPassphrase()
 	case err != nil:
-		panic(fatalExit{fatalf(2, "could not parse SSH private key")})
+		panic(fatalExit{usageError("set", "could not parse SSH private key")})
 	}
 	keep = true
 	return value
@@ -141,7 +141,7 @@ func readSSHKey(path string) ([]byte, error) {
 func readSSHKeyPassphrase() []byte {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		panic(fatalExit{fatalf(2, "encrypted SSH key requires a passphrase on a controlling terminal")})
+		panic(fatalExit{usageError("set", "encrypted SSH key requires a passphrase on a controlling terminal")})
 	}
 	defer tty.Close()
 	fmt.Fprint(tty, "passphrase: ")
@@ -149,7 +149,7 @@ func readSSHKeyPassphrase() []byte {
 	fmt.Fprintln(tty)
 	if err != nil || len(passphrase) == 0 {
 		secret.Wipe(passphrase)
-		panic(fatalExit{fatalf(2, "could not read SSH key passphrase")})
+		panic(fatalExit{usageError("set", "could not read SSH key passphrase")})
 	}
 	return passphrase
 }
@@ -158,12 +158,11 @@ func cmdSSH(args []string) int {
 	fs := flag.NewFlagSet("ssh", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "local vault to operate on")
 	dryRun := fs.Bool("dry-run", false, "check policy without resolving secret values or starting SSH")
-	const usage = "usage: keyref ssh [--vault NAME] [--dry-run] <ref> [-- <remote-cmd...>]"
 	var remoteArgs []string
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, remoteArgs = args[:i], args[i+1:]
 	}
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "<ref> [--vault NAME] [--dry-run] [-- <remote-cmd...>]",
 		summary: "Connect to the host and username stored in a local SSH item. Omit the remote command for an interactive session.",
 		groups: []flagGroup{
@@ -175,14 +174,19 @@ func cmdSSH(args []string) int {
 			"keyref ssh prod --dry-run",
 			"keyref ssh prod -- ls --help",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("ssh", err)
 	}
-	if len(rest) != 1 {
-		return fatalf(2, "%s", usage)
+	if len(rest) == 0 {
+		return usageError("ssh", "missing required argument <ref>")
+	}
+	if len(rest) > 1 {
+		return usageError("ssh", "unexpected argument %q", rest[1])
 	}
 	ref := rest[0]
 	var p config.Paths
@@ -196,10 +200,10 @@ func cmdSSH(args []string) int {
 	}
 	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
-		return fatalf(2, "%v", err)
+		return usageError("ssh", "%v", err)
 	}
 	if spec.Kind != source.KindLocal {
-		return fatalf(2, "SSH credentials are supported on local vaults")
+		return usageError("ssh", "SSH credentials are supported on local vaults")
 	}
 	var vault *local.Store
 	if *dryRun {
@@ -222,11 +226,11 @@ func cmdSSH(args []string) int {
 		return fatalf(exitcode.InjectionInvalid, "keyref ssh requires an ssh item")
 	}
 	if m.Host == "" {
-		return fatalf(2, "ssh item %q has no host configured; re-save with --host or use keyref exec --ssh %s -- ssh ...", ref, ref)
+		return usageError("ssh", "ssh item %q has no host configured; re-save with --host or use keyref exec --ssh %s -- ssh ...", ref, ref)
 	}
 	argv, err := sshCommand(m, remoteArgs)
 	if err != nil {
-		return fatalf(2, "%v", err)
+		return usageError("ssh", "%v", err)
 	}
 	return runExecCore(execOptions{
 		DryRun: *dryRun, SSHRef: ref, Argv: argv, Source: *sourceName,

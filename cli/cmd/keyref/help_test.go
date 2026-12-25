@@ -119,8 +119,9 @@ func TestSetLoginFieldErrors(t *testing.T) {
 		{[]string{"--type", "login"}, "--type login requires --username when stdin is not a terminal (example: keyref set <ref> --type login --username USER < password-file)"},
 	} {
 		out, stderr := sshTestInvoke(t, nil, 2, append([]string{"set", "acme"}, tc.flags...)...)
-		if out != "" || stderr != "keyref: "+tc.want+"\n" {
-			t.Errorf("set output = (%q, %q), want empty stdout and error %q", out, stderr, tc.want)
+		want := "keyref set: " + tc.want + "\nRun \"keyref set --help\" for usage.\n"
+		if out != "" || stderr != want {
+			t.Errorf("set output = (%q, %q), want empty stdout and error %q", out, stderr, want)
 		}
 	}
 }

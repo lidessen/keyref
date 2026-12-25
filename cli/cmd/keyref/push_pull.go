@@ -27,7 +27,6 @@ func cmdTransfer(command string, args []string) int {
 		sourceFlag = "from"
 	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
-	prepareHelp(fs, args)
 	all := fs.Bool("all", false, "select all entries in the source vault")
 	name := fs.String(sourceFlag, "local", "name of the local vault")
 	overwrite := fs.Bool("overwrite", false, "replace existing destination entries")
@@ -36,7 +35,7 @@ func cmdTransfer(command string, args []string) int {
 	if push {
 		helpSummary = "Copy entries from a local vault to the signed-in remote vault."
 	}
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "[flags] (--all | REF...)",
 		summary: helpSummary,
 		groups:  []flagGroup{{"Transfer", []string{"all", sourceFlag + " NAME", "overwrite", "dry-run"}}},
@@ -44,21 +43,24 @@ func cmdTransfer(command string, args []string) int {
 			"keyref " + command + " --" + sourceFlag + " local --dry-run github-token",
 			"keyref " + command + " --" + sourceFlag + " local --all",
 		},
-	})
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	refs, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError(command, err)
 	}
 	if *all == (len(refs) > 0) {
-		return fatalf(2, "%s requires either --all or one or more refs", command)
+		return usageError(command, "%s requires either --all or one or more refs", command)
 	}
 	for _, ref := range refs {
 		if !local.ValidRef(ref) {
-			return fatalf(2, "invalid ref %q", ref)
+			return usageError(command, "invalid ref %q", ref)
 		}
 	}
 	if strings.TrimSpace(*name) == "" {
-		return fatalf(2, "--%s requires a local source name", sourceFlag)
+		return usageError(command, "--%s requires a local source name", sourceFlag)
 	}
 
 	var p config.Paths
@@ -72,10 +74,10 @@ func cmdTransfer(command string, args []string) int {
 	}
 	spec, err := source.Resolve(p, *name)
 	if err != nil {
-		return fatalf(2, "%v", err)
+		return usageError(command, "%v", err)
 	}
 	if spec.Kind != source.KindLocal {
-		return fatalf(2, "--%s source %q must be a local vault", sourceFlag, spec.Name)
+		return usageError(command, "--%s source %q must be a local vault", sourceFlag, spec.Name)
 	}
 	var c *remoteClient
 	if *dryRun {
@@ -163,7 +165,7 @@ func cmdTransfer(command string, args []string) int {
 	if push {
 		for _, item := range plan {
 			if item.verb != "skip" && localByRef[item.ref].Bytes > remote.MaxSecret {
-				return fatalf(2, "ref %q exceeds the remote secret limit of %d bytes", item.ref, remote.MaxSecret)
+				return usageError(command, "ref %q exceeds the remote secret limit of %d bytes", item.ref, remote.MaxSecret)
 			}
 		}
 	}
@@ -240,14 +242,14 @@ func pushEntry(ctx context.Context, c *remoteClient, vault *local.Store, entry l
 	}
 	defer clear(value)
 	if len(value) > remote.MaxSecret {
-		return fatalf(2, "ref %q exceeds the remote secret limit of %d bytes", entry.Ref, remote.MaxSecret)
+		return usageError("push", "ref %q exceeds the remote secret limit of %d bytes", entry.Ref, remote.MaxSecret)
 	}
 	rawMeta, err := json.Marshal(remote.Metadata{
 		Ref: entry.Ref, Mask: local.Mask(value), Size: len(value), Description: entry.Description,
 	})
 	defer clear(rawMeta)
 	if err != nil || len(rawMeta) > remote.MaxMetadata {
-		return fatalf(2, "ref %q exceeds the remote metadata limit of %d bytes", entry.Ref, remote.MaxMetadata)
+		return usageError("push", "ref %q exceeds the remote metadata limit of %d bytes", entry.Ref, remote.MaxMetadata)
 	}
 	id := remote.ItemID(c.session.VaultKey, entry.Ref)
 	key := remote.CipherKey(c.session.VaultKey)

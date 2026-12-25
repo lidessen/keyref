@@ -68,11 +68,11 @@ func captureStderr(t *testing.T, f func()) string {
 func TestDeciderDispatch(t *testing.T) {
 	var code int
 	out := captureStderr(t, func() { code = dispatch("decider", nil) })
-	if code != 2 || !strings.Contains(out, "usage: keyref decider run") {
+	if code != 2 || out != "keyref decider: missing command\nRun \"keyref decider --help\" for usage.\n" {
 		t.Fatalf("bare decider: code %d stderr %q", code, out)
 	}
 	out = captureStderr(t, func() { code = dispatch("decider", []string{"run", "--once"}) })
-	if code != 2 || !strings.Contains(out, "--review-api is required") {
+	if code != 2 || !strings.Contains(out, "--review-api is required") || !strings.Contains(out, "Run \"keyref decider run --help\" for usage.") {
 		t.Fatalf("decider run did not reach flag parsing: code %d stderr %q", code, out)
 	}
 }

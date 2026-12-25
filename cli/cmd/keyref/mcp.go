@@ -510,7 +510,7 @@ func approvalTimeoutFromSeconds(secs float64) time.Duration {
 func cmdMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "vault to serve")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:    "[--vault NAME]",
 		summary: "Serve list, get, and exec over stdio as an MCP JSON-RPC server. The selected vault stays fixed for the session. Pass refs only.",
 		groups: []flagGroup{
@@ -519,14 +519,16 @@ func cmdMCP(args []string) int {
 		examples: []string{
 			"keyref mcp --vault local",
 		},
-	})
-	prepareHelp(fs, args)
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
 	rest, err := parseArgs(fs, args)
 	if err != nil {
-		return parseExit(err)
+		return parseError("mcp", err)
 	}
 	if len(rest) != 0 {
-		return fatalf(2, "usage: keyref mcp [--vault NAME]")
+		return usageError("mcp", "unexpected argument %q", rest[0])
 	}
 	p, err := config.Locate()
 	if err != nil {
@@ -537,7 +539,7 @@ func cmdMCP(args []string) int {
 		return fatalf(1, "%v", err)
 	}
 	if err := spec.CheckOperation("mcp"); err != nil {
-		return fatalf(2, "%v", err)
+		return usageError("mcp", "%v", err)
 	}
 	exec.DisableCoreDumps()
 	serveMCP(os.Stdin, os.Stdout, p, spec)

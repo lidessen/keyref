@@ -15,17 +15,20 @@ import (
 func cmdUpdate(args []string) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	check := fs.Bool("check", false, "report the latest stable release without installing it")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args: "[--check]", summary: "Check for or install the latest stable Keyref release.",
 		groups:   []flagGroup{{"Release", []string{"check"}}},
 		examples: []string{"keyref update --check", "keyref update"},
-	})
-	prepareHelp(fs, args)
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
 	}
-	if fs.NArg() != 0 {
-		return fatalf(2, "usage: keyref update [--check]")
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("update", err)
+	}
+	if len(rest) != 0 {
+		return usageError("update", "unexpected argument %q", rest[0])
 	}
 
 	var path string
