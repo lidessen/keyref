@@ -11,6 +11,7 @@ import (
 
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
+	"github.com/lidessen/keyref/cli/internal/device"
 	"github.com/lidessen/keyref/cli/internal/pair"
 	"github.com/lidessen/keyref/cli/internal/session"
 	"github.com/lidessen/keyref/cli/internal/source"
@@ -60,6 +61,7 @@ func isolatedEnv(t *testing.T) (home, keyring string) {
 	t.Setenv("KEYREF_HOME", home)
 	t.Setenv("KEYREF_KEYRING_DIR", keyring)
 	t.Setenv("KEYREF_SOURCE", "")
+	t.Setenv("KEYREF_VAULT", "")
 	t.Setenv("KEYREF_SERVER", "")
 	return home, keyring
 }
@@ -299,6 +301,9 @@ func TestDashDashPassthroughForExecAndSSH(t *testing.T) {
 
 func TestRunExecCoreUsesResolvedPathsForLock(t *testing.T) {
 	mcpTestEnv(t)
+	if _, err := device.LoadOrCreate(secretStore()); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	st, err := cache.Open(dir)
 	if err != nil {
