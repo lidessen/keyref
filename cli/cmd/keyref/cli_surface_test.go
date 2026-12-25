@@ -104,6 +104,9 @@ func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
 		{"update extra arg", []string{"update", "extra"}, "update"},
 		{"push unknown flag", []string{"push", "--bogus"}, "push"},
 		{"pull extra selection", []string{"pull", "--all", "one"}, "pull"},
+		{"import-env unknown flag", []string{"import-env", "--bogus"}, "import-env"},
+		{"import-env missing file", []string{"import-env", "--map", "TOKEN=token"}, "import-env"},
+		{"import-env extra arg", []string{"import-env", "--file", "/tmp/x", "--map", "TOKEN=token", "extra"}, "import-env"},
 		{"init extra arg", []string{"init", "extra"}, "init"},
 		{"init unknown flag", []string{"init", "--bogus"}, "init"},
 		{"pair extra arg", []string{"pair", "extra"}, "pair"},
@@ -182,7 +185,7 @@ func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
 
 func TestMultiLevelHelpSharesCommandDefinitions(t *testing.T) {
 	routes := [][]string{
-		{"version"}, {"server"}, {"pair"}, {"session"}, {"sync"}, {"init"},
+		{"version"}, {"server"}, {"server", "set"}, {"pair"}, {"session"}, {"sync"}, {"init"},
 		{"set"}, {"import-env"}, {"rename"}, {"delete"}, {"list"}, {"get"},
 		{"status"}, {"lock"}, {"unlock"}, {"ssh"}, {"exec"}, {"doctor"},
 		{"mcp"}, {"update"}, {"push"}, {"pull"}, {"decider"}, {"decider", "run"},
@@ -273,21 +276,24 @@ func TestParseArgsAndHelpStopAtDashDash(t *testing.T) {
 
 func TestDashDashPassthroughForExecAndSSH(t *testing.T) {
 	sshTestVault(t)
-	out, stderr := sshTestInvoke(t, nil, 0, "exec", "--dry-run", "--", "/bin/echo", "--help")
-	if !strings.Contains(out, "command policy: allowed") || strings.Contains(out, "usage: keyref exec") {
-		t.Fatalf("exec -- --help: stdout %q stderr %q", out, stderr)
+	// The child receives every token after "--" verbatim, including a
+	// literal "--" and option-looking flags.
+	out, stderr := sshTestInvoke(t, nil, 0, "exec", "--", "/bin/echo", "--", "--help", "--unknown", "-h")
+	if out != "-- --help --unknown -h\n" {
+		t.Fatalf("exec child argv = %q, stderr %q", out, stderr)
 	}
 
 	binDir := t.TempDir()
 	fakeSSH := filepath.Join(binDir, "ssh")
-	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	sshTestInvoke(t, sshTestKey(t, false), 0, "set", "ssh-key", "--type", "ssh", "--auth", "key", "--host", "example.com", "--username", "alice")
-	out, stderr = sshTestInvoke(t, nil, 0, "ssh", "ssh-key", "--dry-run", "--", "--help")
-	if !strings.Contains(out, "command policy: allowed") || strings.Contains(out, "usage: keyref ssh") || strings.Contains(out, "usage: keyref exec") {
-		t.Fatalf("ssh -- --help: stdout %q stderr %q", out, stderr)
+	sshTestInvoke(t, sshTestKey(t, false), 0, "set", "ssh-key", "--type", "ssh", "--auth", "key", "--host", "example.com")
+	out, stderr = sshTestInvoke(t, nil, 0, "ssh", "ssh-key", "--", "--help", "--unknown", "-h")
+	wantSSH := "--\nexample.com\n--help\n--unknown\n-h\n"
+	if out != wantSSH {
+		t.Fatalf("ssh args = %q, want %q (stderr %q)", out, wantSSH, stderr)
 	}
 }
 
@@ -360,4 +366,76 @@ func TestUsageErrorsIncludeNoRawFlagOutput(t *testing.T) {
 	if code != 2 || string(raw) != "keyref sample: unknown flag: --bogus\nRun \"keyref sample --help\" for usage.\n" {
 		t.Fatalf("parseError = %d %q", code, raw)
 	}
+}
+
+func TestImportEnvUsageErrorIsSecretSafe(t *testing.T) {
+	isolatedEnv(t)
+	const value = "synthetic-value-must-not-appear"
+	for _, args := range [][]string{
+		{"import-env", "--unexpected=" + value},
+		{"import-env", "--map", "TOKEN=token"},
+		{"import-env", "--file", "/tmp/input.env", "--map", "TOKEN=token", value},
+	} {
+		code, out, stderr := invokeDispatch(t, args...)
+		want := "keyref import-env: INVALID_ARGUMENTS\nRun \"keyref import-env --help\" for usage.\n"
+		if code != 2 || out != "" || stderr != want {
+			t.Fatalf("%v: exit %d stdout %q stderr %q", args, code, out, stderr)
+		}
+		if strings.Contains(stderr, value) {
+			t.Fatalf("%v echoed caller input in stderr: %q", args, stderr)
+		}
+	}
+}
+
+func TestStaticFlagValidationIsSideEffectFree(t *testing.T) {
+	cases := []struct {
+		name   string
+		args   []string
+		cmd    string
+		reason string
+	}{
+		{"source add relative path", []string{"source", "add", "team", "--path", "relative.db"}, "source add", "needs an absolute vault path"},
+		{"source add invalid name", []string{"source", "add", "BadName"}, "source add", "a source name"},
+		{"source add builtin", []string{"source", "add", "local"}, "source add", "built-in"},
+		{"set invalid type", []string{"set", "prod", "--type", "bogus"}, "set", "--type must be secret, login, or ssh"},
+		{"set invalid auth", []string{"set", "prod", "--type", "ssh", "--auth", "bogus"}, "set", "--auth must be password or key"},
+		{"set key file conflict", []string{"set", "prod", "--type", "ssh", "--auth", "password", "--key-file", "key"}, "set", "--key-file requires --auth key"},
+		{"set invalid port", []string{"set", "prod", "--type", "ssh", "--port", "65536"}, "set", "--port must be between 0 and 65535"},
+		{"set ssh url conflict", []string{"set", "prod", "--type", "ssh", "--url", "https://example.test"}, "set", "--url cannot be combined"},
+		{"set secret login conflict", []string{"set", "prod", "--type", "secret", "--username", "person"}, "set", "--type secret cannot be combined"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, keyring := isolatedEnv(t)
+			code, out, stderr := invokeDispatch(t, tc.args...)
+			if code != 2 || out != "" {
+				t.Fatalf("exit %d stdout %q stderr %q", code, out, stderr)
+			}
+			lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+			wantHint := "Run \"keyref " + tc.cmd + " --help\" for usage."
+			if len(lines) != 2 || !strings.HasPrefix(lines[0], "keyref "+tc.cmd+": ") ||
+				!strings.Contains(lines[0], tc.reason) || lines[1] != wantHint {
+				t.Fatalf("unexpected stderr %q", stderr)
+			}
+			for _, p := range []string{home, keyring} {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("static validation touched %s: %v", p, err)
+				}
+			}
+		})
+	}
+
+	t.Run("set ssh missing auth nonterminal", func(t *testing.T) {
+		home, keyring := isolatedEnv(t)
+		out, stderr := sshTestInvoke(t, nil, 2, "set", "prod", "--type", "ssh")
+		if out != "" || !strings.Contains(stderr, "keyref set: --type ssh requires --auth") ||
+			!strings.Contains(stderr, "Run \"keyref set --help\" for usage.") {
+			t.Fatalf("unexpected output (%q, %q)", out, stderr)
+		}
+		for _, p := range []string{home, keyring} {
+			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("static validation touched %s: %v", p, err)
+			}
+		}
+	})
 }

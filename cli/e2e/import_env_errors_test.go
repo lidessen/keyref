@@ -203,6 +203,8 @@ func TestImportEnvRejectsInvalidArgumentsAndSources(t *testing.T) {
 		{"invalid mapping", []string{"--vault", "local", "--file", path, "--map", "TOKEN=" + value}, 2, "INVALID_MAPPING"},
 		{"duplicate ref", []string{"--vault", "local", "--file", path, "--map", "TOKEN=tok", "--map", "OTHER=tok"}, 2, "DUPLICATE_MAPPING"},
 		{"missing name", []string{"--vault", "local", "--file", path, "--map", "OTHER=tok"}, 2, "MISSING_VARIABLE"},
+		{"missing file", []string{"--map", "TOKEN=tok"}, 2, "INVALID_ARGUMENTS"},
+		{"extra positional", []string{"--vault", "local", "--file", path, "--map", "TOKEN=tok", "extra"}, 2, "INVALID_ARGUMENTS"},
 		{"unknown flag", []string{"--vault", "local", "--file", path, "--map", "TOKEN=tok", "--unexpected=" + value}, 2, "INVALID_ARGUMENTS"},
 		{"sync source", []string{"--vault", "sync", "--file", path, "--map", "TOKEN=tok"}, 2, "SOURCE_READ_ONLY"},
 	} {

@@ -283,6 +283,9 @@ func cmdSource(args []string) int {
 		if len(pos) > 1 {
 			return usageError("source add", "unexpected argument %q", pos[1])
 		}
+		if err := source.ValidateAdd(pos[0], *path); err != nil {
+			return usageError("source add", "%v", err)
+		}
 		spec, err := source.Add(mustPaths(), pos[0], *path)
 		if err != nil {
 			return fatalf(1, "%v", err)
@@ -439,6 +442,15 @@ func cmdSet(args []string) int {
 	}
 	if *port < 0 || *port > 65535 {
 		return usageError("set", "--port must be between 0 and 65535")
+	}
+	if visited["auth"] && *auth != "password" && *auth != "key" {
+		return usageError("set", "--auth must be password or key")
+	}
+	if *auth == "password" && *keyFile != "" {
+		return usageError("set", "--key-file requires --auth key")
+	}
+	if isSSH && !visited["auth"] && *keyFile == "" && !term.IsTerminal(int(os.Stdin.Fd())) {
+		return usageError("set", "--type ssh requires --auth password|key (or --key-file) when stdin is not a terminal")
 	}
 	if visited["username"] {
 		opts.Username = username

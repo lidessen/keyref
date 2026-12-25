@@ -304,13 +304,26 @@ func SetDefault(p config.Paths, name string) error {
 	})
 }
 
+// ValidateAdd checks the name and optional path of a new source without
+// resolving or creating configuration paths.
+func ValidateAdd(name, path string) error {
+	if !validName(name) {
+		return fmt.Errorf("%w: a source name is 1 to 32 characters of a-z, 0-9, '-' or '_'", ErrInvalid)
+	}
+	switch name {
+	case LocalName, SyncName, RemoteName:
+		return fmt.Errorf("%w: %q", ErrBuiltIn, name)
+	}
+	if path != "" && !filepath.IsAbs(path) {
+		return fmt.Errorf("%w: source %q needs an absolute vault path", ErrInvalid, name)
+	}
+	return nil
+}
+
 // Add registers another local vault under its own name.
 func Add(p config.Paths, name, path string) (Spec, error) {
-	if !validName(name) {
-		return Spec{}, fmt.Errorf("%w: a source name is 1 to 32 characters of a-z, 0-9, '-' or '_'", ErrInvalid)
-	}
-	if _, built := builtins(p)[name]; built {
-		return Spec{}, fmt.Errorf("%w: %q", ErrBuiltIn, name)
+	if err := ValidateAdd(name, path); err != nil {
+		return Spec{}, err
 	}
 	var spec Spec
 	err := atomicfile.WithLock(Path(p), func() error {

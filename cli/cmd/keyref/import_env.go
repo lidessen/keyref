@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/lidessen/keyref/cli/internal/config"
@@ -18,27 +17,24 @@ import (
 
 func cmdImportEnv(args []string) int {
 	fs := flag.NewFlagSet("import-env", flag.ContinueOnError)
-	// flag's default error messages quote invalid argument contents. They may
-	// contain input the caller supplied by mistake, so never forward them.
-	fs.SetOutput(io.Discard)
 	filePath := fs.String("file", "", "input file")
 	sourceName := fs.String("vault", "", "local vault")
 	var mappingArgs stringList
 	fs.Var(&mappingArgs, "map", "NAME=REF mapping (repeatable)")
-	setCommandUsage(fs, commandHelp{
+	doc := commandHelp{
 		args:     "--file PATH --map NAME=REF [--map NAME=REF ...] [--vault NAME]",
 		summary:  "Import selected variables from a regular file into a local vault. Keyref validates the entire file before writing and never runs shell code or expansion.",
 		groups:   []flagGroup{{"Input", []string{"file PATH", "map NAME=REF"}}, {"Vault", []string{"vault NAME"}}},
 		examples: []string{"keyref import-env --file /path/to/input.env --map PROVIDER_KEY=provider-key --vault local"},
-	})
-	rest, err := parseArgs(fs, args)
-	if errors.Is(err, flag.ErrHelp) {
-		fs.SetOutput(os.Stdout)
-		fs.Usage()
+	}
+	if handleHelp(fs, doc, args) {
 		return 0
 	}
+	rest, err := parseArgs(fs, args)
+	// flag's error messages quote invalid argument contents. They may contain
+	// input the caller supplied by mistake, so report only a fixed safe code.
 	if err != nil || *filePath == "" || len(rest) != 0 {
-		return fatalf(2, "import-env: INVALID_ARGUMENTS")
+		return usageError("import-env", "INVALID_ARGUMENTS")
 	}
 	mappings, err := parseImportEnvMappings(mappingArgs)
 	if err != nil {

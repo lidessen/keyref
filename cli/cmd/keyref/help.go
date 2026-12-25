@@ -79,6 +79,7 @@ func showCommandHelp(fs *flag.FlagSet, args []string, doc commandHelp) bool {
 var helpRoutes = map[string][]string{
 	"version":        {"version"},
 	"server":         {"server"},
+	"server set":     {"server", "set"},
 	"pair":           {"pair"},
 	"session":        {"session"},
 	"sync":           {"sync"},
