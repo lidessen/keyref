@@ -203,8 +203,8 @@ func TestResolveSourceFailsClosedOnUnreadableCache(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "cache.sqlite"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveSource(mustPaths(), ""); err == nil {
-		t.Fatal("resolveSource accepted an unreadable sync cache")
+	if _, err := source.Resolve(mustPaths(), ""); err == nil {
+		t.Fatal("source.Resolve accepted an unreadable sync cache")
 	}
 	if _, err := os.Stat(source.Path(mustPaths())); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the default source was written despite the error: %v", err)
@@ -239,7 +239,7 @@ func TestRemoteSourceCommandContract(t *testing.T) {
 		{"default", "", nil},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
-			t.Setenv(source.EnvSource, selection.env)
+			t.Setenv(source.EnvVault, selection.env)
 			for _, tc := range []struct {
 				name string
 				run  func([]string) int

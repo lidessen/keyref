@@ -16,8 +16,12 @@ import (
 //
 // It is not a production store: anything running as the same user can
 // read it. That boundary is B1/B2 in the threat model (design §4.2).
+// ErrReadOnly reports a write attempt on a read-only DirStore.
+var ErrReadOnly = errors.New("keyring: dir store is read-only")
+
 type DirStore struct {
-	root string
+	root     string
+	readOnly bool
 }
 
 // NewDirStore creates (or reuses) the secret directory at root with mode
@@ -35,6 +39,15 @@ func NewDirStore(root string) (*DirStore, error) {
 	return &DirStore{root: root}, nil
 }
 
+// OpenDirStoreReadOnly returns a DirStore that never creates directories,
+// changes permissions, or writes files.
+func OpenDirStoreReadOnly(root string) (*DirStore, error) {
+	if root == "" {
+		return nil, errors.New("keyring: dir store requires a root directory")
+	}
+	return &DirStore{root: root, readOnly: true}, nil
+}
+
 func (d *DirStore) path(service, user string) string {
 	h := sha256.Sum256([]byte(service + "\x00" + user))
 	return filepath.Join(d.root, hex.EncodeToString(h[:]))
@@ -42,6 +55,9 @@ func (d *DirStore) path(service, user string) string {
 
 // Set stores secret for (service, user) as a 0600 file.
 func (d *DirStore) Set(service, user, secret string) error {
+	if d.readOnly {
+		return ErrReadOnly
+	}
 	p := d.path(service, user)
 	if err := os.WriteFile(p, []byte(secret), 0o600); err != nil {
 		return fmt.Errorf("keyring: dir store write: %w", err)
@@ -64,6 +80,9 @@ func (d *DirStore) Get(service, user string) (string, error) {
 // Delete removes the secret stored for (service, user), ErrNotFound if
 // none.
 func (d *DirStore) Delete(service, user string) error {
+	if d.readOnly {
+		return ErrReadOnly
+	}
 	err := os.Remove(d.path(service, user))
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound

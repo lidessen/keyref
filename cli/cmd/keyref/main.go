@@ -28,6 +28,7 @@ import (
 	"github.com/lidessen/keyref/cli/internal/decider"
 	"github.com/lidessen/keyref/cli/internal/device"
 	"github.com/lidessen/keyref/cli/internal/itemcrypt"
+	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/localvault"
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/pair"
@@ -187,7 +188,7 @@ sources:
   local                 offline vault (default; supports all credential types)
   remote                signed-in GitHub account vault
   sync                  paired iOS vault (read-only for the CLI)
-  Select with --vault NAME or KEYREF_SOURCE. List discovers across vaults by
+  Select with --vault NAME or KEYREF_VAULT. List discovers across vaults by
   default. Set requires a selection when several writable vaults are available.
   Use keyref source default NAME to save a default for other commands.
 
@@ -249,6 +250,14 @@ func mustIdentity() *device.Identity {
 	return id
 }
 
+func loadIdentityReadOnly() (*device.Identity, error) {
+	ks, err := secretStoreReadOnlyOrError()
+	if err != nil {
+		return nil, err
+	}
+	return device.Load(ks)
+}
+
 // newClient builds the API client with a lazily refreshing token.
 func newClient(p config.Paths, st *cache.Store, id *device.Identity) *client.Client {
 	cl := client.New(config.Origin(p), nil)
@@ -280,6 +289,14 @@ func existingStore(p config.Paths) (*cache.Store, error) {
 	return cache.Open(p.Dir)
 }
 
+func existingStoreReadOnly(p config.Paths) (*cache.Store, error) {
+	st, err := cache.OpenReadOnly(p.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errNotPaired
+	}
+	return st, err
+}
+
 // ---- server ----
 
 func cmdServer(args []string) int {
@@ -289,7 +306,11 @@ func cmdServer(args []string) int {
 		return 0
 	}
 	if len(args) == 0 {
-		fmt.Println(config.Origin(mustPaths()))
+		p, err := config.Locate()
+		if err != nil {
+			return fatalf(1, "%v", err)
+		}
+		fmt.Println(config.Origin(p))
 		return 0
 	}
 	if args[0] != "set" || len(args) != 2 {
@@ -450,11 +471,15 @@ func cmdList(args []string) int {
 	if len(rest) != 0 || (*format != "text" && *format != "json") {
 		return fatalf(2, "usage: keyref list [--format text|json] [--vault NAME] [--type TYPE] [--url HOST]")
 	}
-	return listSources(mustPaths(), *sourceName, *format, listFilter{Type: *entryType, URL: *entryURL})
+	p, err := config.Locate()
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
+	return listSources(p, *sourceName, *format, listFilter{Type: *entryType, URL: *entryURL})
 }
 
 func syncList(p config.Paths) ([]meta.Entry, int) {
-	st, err := existingStore(p)
+	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
 		return nil, fatalf(1, "not paired; run keyref pair first")
 	}
@@ -465,7 +490,10 @@ func syncList(p config.Paths) ([]meta.Entry, int) {
 	if locked(p) {
 		return nil, fatalf(exitcode.SessionLocked, "session is locked; run keyref unlock")
 	}
-	id := mustIdentity()
+	id, err := loadIdentityReadOnly()
+	if err != nil {
+		return nil, fatalf(1, "%v", err)
+	}
 	entries, err := meta.Items(st, id)
 	if err != nil {
 		return nil, unwrapOrGeneric(os.Stderr, err)
@@ -659,8 +687,11 @@ func cmdGet(args []string) int {
 		return fatalf(2, "--reveal writes raw bytes and cannot be combined with --format json")
 	}
 	ref := rest[0]
-	p := mustPaths()
-	spec, err := resolveSource(p, *sourceName)
+	p, err := config.Locate()
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
@@ -676,7 +707,7 @@ func cmdGet(args []string) int {
 	if *reveal {
 		return fatalf(2, "--reveal is not available on the paired vault: the CLI never prints a synced secret")
 	}
-	st, err := existingStore(p)
+	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
 		return fatalf(1, "not paired; run keyref pair first")
 	}
@@ -687,7 +718,10 @@ func cmdGet(args []string) int {
 	if locked(p) {
 		return fatalf(exitcode.SessionLocked, "session is locked; run keyref unlock")
 	}
-	id := mustIdentity()
+	id, err := loadIdentityReadOnly()
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
 	e, err := meta.Lookup(st, id, ref)
 	if err != nil {
 		if errors.Is(err, meta.ErrUnknownRef) || errors.Is(err, meta.ErrNoViewGrant) {
@@ -750,7 +784,10 @@ func cmdStatus(args []string) int {
 	if *all && hasVault {
 		return fatalf(2, "--all cannot be combined with --vault")
 	}
-	p := mustPaths()
+	p, err := config.Locate()
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
 	var specs []source.Spec
 	if *all {
 		cfg, err := source.Load(p)
@@ -759,7 +796,7 @@ func cmdStatus(args []string) int {
 		}
 		specs = cfg.Specs()
 	} else {
-		spec, err := resolveSource(p, *vault)
+		spec, err := source.Resolve(p, *vault)
 		if err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -796,9 +833,10 @@ func statusSource(p config.Paths, spec source.Spec) int {
 // and the lock flag. A missing key is a state to report, not a command
 // failure.
 func statusLocal(p config.Paths, spec source.Spec) int {
+	ks, ksErr := secretStoreReadOnlyOrError()
 	var envErr error
-	if _, present := os.LookupEnv(localvault.EnvMaster); present {
-		_, envErr = localvault.KeySource(secretStore(), spec.Path, os.LookupEnv)
+	if _, present := os.LookupEnv(localvault.EnvMaster); present && ksErr == nil {
+		_, envErr = localvault.KeySource(ks, spec.Path, os.LookupEnv)
 	}
 	switch _, err := os.Stat(spec.Path); {
 	case errors.Is(err, os.ErrNotExist):
@@ -812,7 +850,11 @@ func statusLocal(p config.Paths, spec source.Spec) int {
 		return fatalf(1, "%v", err)
 	default:
 		fmt.Printf("vault: %s (exists)\n", spec.Path)
-		src, err := localvault.KeySource(secretStore(), spec.Path, os.LookupEnv)
+		if ksErr != nil {
+			fmt.Printf("key: unavailable (%v)\n", ksErr)
+			break
+		}
+		src, err := localvault.KeySource(ks, spec.Path, os.LookupEnv)
 		switch {
 		case err == nil:
 			fmt.Printf("key: %s\n", src)
@@ -833,7 +875,7 @@ func statusLocal(p config.Paths, spec source.Spec) int {
 // creating one.
 func statusSync(p config.Paths) int {
 	fmt.Printf("server: %s\n", config.Origin(p))
-	st, err := existingStore(p)
+	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
 		fmt.Println("pairing: not paired")
 		fmt.Printf("session: %s\n", lockWord(locked(p)))
@@ -1067,7 +1109,11 @@ func runExecCore(opts execOptions) int {
 		p = *opts.Paths
 	} else {
 		var err error
-		p, err = config.Resolve()
+		if opts.DryRun {
+			p, err = config.Locate()
+		} else {
+			p, err = config.Resolve()
+		}
 		if err != nil {
 			return fatalfTo(opts.Stderr, 1, "%v", err)
 		}
@@ -1077,7 +1123,7 @@ func runExecCore(opts execOptions) int {
 		spec = *opts.Spec
 	} else {
 		var err error
-		spec, err = resolveSource(p, opts.Source)
+		spec, err = source.Resolve(p, opts.Source)
 		if err != nil {
 			return fatalfTo(opts.Stderr, 1, "%v", err)
 		}
@@ -1097,7 +1143,13 @@ func runExecCore(opts execOptions) int {
 	// The paired vault needs its cache; an unpaired installation gets
 	// "not paired", and exec never creates the file on its own (issue
 	// #7: only pair and the sync commands write the cache).
-	st, err := existingStore(p)
+	var st *cache.Store
+	var err error
+	if opts.DryRun {
+		st, err = existingStoreReadOnly(p)
+	} else {
+		st, err = existingStore(p)
+	}
 	if errors.Is(err, errNotPaired) {
 		return fatalfTo(opts.Stderr, 1, "not paired; run keyref pair first")
 	}
@@ -1105,11 +1157,16 @@ func runExecCore(opts execOptions) int {
 		return fatalfTo(opts.Stderr, 1, "%v", err)
 	}
 	defer st.Close()
-	ks, err := secretStoreOrError()
-	if err != nil {
-		return fatalfTo(opts.Stderr, 1, "%v", err)
+	var id *device.Identity
+	if opts.DryRun {
+		id, err = loadIdentityReadOnly()
+	} else {
+		var ks keyring.SecretStore
+		ks, err = secretStoreOrError()
+		if err == nil {
+			id, err = device.LoadOrCreate(ks)
+		}
 	}
-	id, err := device.LoadOrCreate(ks)
 	if err != nil {
 		return fatalfTo(opts.Stderr, 1, "%v", err)
 	}
@@ -1193,7 +1250,7 @@ func runExecCore(opts execOptions) int {
 	if !paired {
 		return fatalfTo(opts.Stderr, 1, "not paired; run keyref pair first")
 	}
-	if locked(mustPaths()) {
+	if locked(p) {
 		fmt.Fprintln(opts.Stderr, "keyref: session is locked; run keyref unlock")
 		return auditAttempt(exitcode.SessionLocked, "locked", nil)
 	}

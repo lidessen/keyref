@@ -14,7 +14,9 @@ package cache
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,14 +26,90 @@ import (
 	"github.com/lidessen/keyref/proto/wire"
 )
 
+// ErrReadOnly reports a write attempt on a Store opened with OpenReadOnly.
+var ErrReadOnly = errors.New("store: cache is read-only")
+
 // CacheFileName is the cache database file name inside the data
 // directory (design.md §6.5).
 const CacheFileName = "cache.sqlite"
 
 // Store is the local cache database.
 type Store struct {
-	db   *sql.DB
-	path string
+	db       *sql.DB
+	path     string
+	readOnly bool
+}
+
+// OpenReadOnly opens an existing cache database strictly read-only without
+// creating directories, changing permissions, creating the database, or
+// running schema migrations. If the database does not exist, os.ErrNotExist
+// is returned. Databases with active WAL state fail explicitly rather than
+// falling back to immutable=1.
+func OpenReadOnly(dir string) (*Store, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("store: data directory required")
+	}
+	path := filepath.Join(dir, CacheFileName)
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
+		return nil, fmt.Errorf("store: stat cache: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("store: cache path is not a regular file")
+	}
+	if err := checkReadOnlySQLite(path); err != nil {
+		return nil, fmt.Errorf("store: read-only cache: %w", err)
+	}
+	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_busy_timeout=5000"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, fmt.Errorf("store: open cache read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA query_only = ON"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: query_only cache: %w", err)
+	}
+	var tables int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: read cache schema: %w", err)
+	}
+	return &Store{db: db, path: path, readOnly: true}, nil
+}
+
+func checkReadOnlySQLite(path string) error {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return errors.New("active WAL requires a writable open")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var hdr [20]byte
+	if n, err := f.Read(hdr[:]); err == nil && n == len(hdr) && string(hdr[:16]) == "SQLite format 3\x00" {
+		if hdr[18] == 2 || hdr[19] == 2 {
+			return errors.New("WAL-mode database cannot be opened safely read-only")
+		}
+	}
+	return nil
+}
+
+// HasVaultID reports whether the cache records a paired vault id.
+func (s *Store) HasVaultID() (bool, error) {
+	v, ok, err := s.GetKV("vault_id")
+	if err != nil {
+		return false, err
+	}
+	return ok && len(v) > 0, nil
 }
 
 // Open creates or opens the cache database inside dir, enforcing the
@@ -115,6 +193,9 @@ func (s *Store) Path() string { return s.path }
 // (design.md §6.2). The per-item floor is raised here so it survives
 // later tombstone deletion.
 func (s *Store) PutItem(it *wire.ItemData) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if err := it.Validate(); err != nil {
 		return err
 	}
@@ -189,6 +270,9 @@ func (s *Store) ItemIDs() ([]string, error) {
 // ItemRevisionFloor), so a malicious server cannot roll an item back by
 // replaying a tombstone followed by a lower-revision row.
 func (s *Store) DeleteItem(itemID string) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if _, err := s.db.Exec(`DELETE FROM items WHERE item_id = ?`, itemID); err != nil {
 		return fmt.Errorf("store: delete item: %w", err)
 	}
@@ -225,6 +309,9 @@ func (s *Store) setItemRevisionFloor(vaultID, itemID string, revision uint64) er
 // deleted, but the floor must survive so a replayed deletion (or an older
 // live row) cannot roll the item back (design §6.2).
 func (s *Store) RaiseItemRevisionFloor(vaultID, itemID string, revision uint64) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if floor, ok, err := s.ItemRevisionFloor(vaultID, itemID); err != nil {
 		return err
 	} else if ok && revision <= floor {
@@ -237,6 +324,9 @@ func (s *Store) RaiseItemRevisionFloor(vaultID, itemID string, revision uint64) 
 // single-device, so device_id is stored for transcript rebuilds only).
 // Revision monotonicity is caller-checked (see GrantRevisionFloor).
 func (s *Store) PutGrant(g *wire.GrantData) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if err := g.Validate(); err != nil {
 		return err
 	}
@@ -299,6 +389,9 @@ func (s *Store) setGrantRevisionFloor(vaultID, itemID, kind string, revision uin
 // DeleteGrant removes a grant row — the local effect of a grant deletion
 // or item tombstone change (design.md §6.3, §6.5).
 func (s *Store) DeleteGrant(itemID, kind string) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if _, err := s.db.Exec(`DELETE FROM grants WHERE item_id = ? AND kind = ?`, itemID, kind); err != nil {
 		return fmt.Errorf("store: delete grant: %w", err)
 	}
@@ -309,6 +402,9 @@ func (s *Store) DeleteGrant(itemID, kind string) error {
 // fresh pairing that may point at a new vault (design.md §8.5
 // re-pairing; §6.5 local cleanup).
 func (s *Store) ClearGrants() error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if _, err := s.db.Exec(`DELETE FROM grants`); err != nil {
 		return fmt.Errorf("store: clear grants: %w", err)
 	}
@@ -319,6 +415,9 @@ func (s *Store) ClearGrants() error {
 // as ClearGrants: rows of a previous vault must never survive into the
 // new one (equal revisions would shadow the new ciphertext).
 func (s *Store) ClearItems() error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if _, err := s.db.Exec(`DELETE FROM items`); err != nil {
 		return fmt.Errorf("store: clear items: %w", err)
 	}
@@ -348,6 +447,9 @@ func (s *Store) Grants() ([]wire.GrantData, error) {
 // SetKV stores a small binary value under key (cursor, vault_id,
 // device_id, pinned owner key, directory state).
 func (s *Store) SetKV(key string, value []byte) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	_, err := s.db.Exec(`INSERT INTO kv (k, v) VALUES (?, ?)
 		ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, value)
 	if err != nil {
@@ -373,6 +475,9 @@ func (s *Store) GetKV(key string) ([]byte, bool, error) {
 // must go through this — SetKV with a nil value violates the NOT NULL
 // constraint of the v column.
 func (s *Store) DeleteKV(key string) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if _, err := s.db.Exec(`DELETE FROM kv WHERE k = ?`, key); err != nil {
 		return fmt.Errorf("store: delete kv: %w", err)
 	}

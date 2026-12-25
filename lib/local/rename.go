@@ -20,6 +20,9 @@ func (s *Store) Rename(ctx context.Context, oldRef, newRef string) error {
 	if s.db == nil {
 		return ErrClosed
 	}
+	if s.readOnly {
+		return ErrReadOnly
+	}
 	if !ValidRef(newRef) || oldRef == newRef {
 		return ErrInvalidRef
 	}

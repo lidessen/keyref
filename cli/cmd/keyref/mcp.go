@@ -297,28 +297,26 @@ func (s *mcpServer) toolsCall(params json.RawMessage) (result any, rpcErr *mcpEr
 // not grow a cache.sqlite for a local-only installation (issue #7).
 var errMCPNotPaired = errors.New("not paired; run keyref pair first")
 
-// ensureInit lazily opens the store and loads the device identity once
-// per MCP session. It never creates the cache file: a tool call on an
-// unpaired installation is a result, not a new file on disk.
+// ensureInit lazily opens the paired cache and loads the device identity
+// strictly read-only once per MCP session. It never creates the cache
+// file, keyring directories, or device keys.
 func (s *mcpServer) ensureInit() error {
 	if s.init {
 		return nil
 	}
-	if _, err := os.Stat(s.p.CacheFile); errors.Is(err, os.ErrNotExist) {
+	st, err := cache.OpenReadOnly(s.p.Dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return errMCPNotPaired
-	} else if err != nil {
-		return err
 	}
-	st, err := cache.Open(s.p.Dir)
 	if err != nil {
 		return err
 	}
-	ks, err := secretStoreOrError()
+	ks, err := secretStoreReadOnlyOrError()
 	if err != nil {
 		_ = st.Close()
 		return err
 	}
-	id, err := device.LoadOrCreate(ks)
+	id, err := device.Load(ks)
 	if err != nil {
 		_ = st.Close()
 		return err
@@ -360,7 +358,7 @@ func (s *mcpServer) toolList(args json.RawMessage) (any, *mcpError) {
 // opened and closed per tool call, so `keyref lock` takes effect inside
 // a running session and the master key is fetched only while needed.
 func (s *mcpServer) toolListLocal(filter listFilter) (any, *mcpError) {
-	vault, err := openLocal(s.p, s.spec)
+	vault, err := openLocalReadOnly(s.p, s.spec)
 	if err != nil {
 		return localToolError(err), nil
 	}
@@ -429,7 +427,7 @@ func (s *mcpServer) toolGet(args json.RawMessage) (any, *mcpError) {
 // toolGetLocal reads one local row's encrypted meta. Like the CLI it
 // never decrypts the secret, and there is no reveal path at all.
 func (s *mcpServer) toolGetLocal(ref string) (any, *mcpError) {
-	vault, err := openLocal(s.p, s.spec)
+	vault, err := openLocalReadOnly(s.p, s.spec)
 	if err != nil {
 		return localToolError(err), nil
 	}
@@ -519,7 +517,7 @@ func approvalTimeoutFromSeconds(secs float64) time.Duration {
 // cmdMCP is the `keyref mcp` entry point. stdout is the JSON-RPC
 // channel; the CLI's own notices stay on stderr. The source is selected
 // here, once, by the same order as every data command (design §17.3):
-// --vault, KEYREF_SOURCE, the configured default, then `local`. It is
+// --vault, KEYREF_VAULT, the configured default, then `local`. It is
 // fixed for the whole session (§17.5).
 func cmdMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
@@ -542,8 +540,11 @@ func cmdMCP(args []string) int {
 	if len(rest) != 0 {
 		return fatalf(2, "usage: keyref mcp [--vault NAME]")
 	}
-	p := mustPaths()
-	spec, err := resolveSource(p, *sourceName)
+	p, err := config.Locate()
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}

@@ -3,8 +3,9 @@
 // synchronized vault. One command surface covers both — there is no
 // separate "local" subcommand.
 //
-// Precedence is --vault, then the KEYREF_SOURCE environment variable,
-// then the configured default, then the built-in local vault.
+// Precedence is --vault, then the KEYREF_VAULT environment variable,
+// then the explicitly saved default in sources.json, then legacy paired
+// vault inference (sync), then the built-in local vault.
 package source
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/atomicfile"
+	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
 )
 
@@ -40,11 +42,30 @@ const (
 	// SyncName is the built-in paired vault.
 	SyncName   = "sync"
 	RemoteName = "remote"
-	// EnvSource overrides the configured default source.
-	EnvSource = "KEYREF_SOURCE"
+	// EnvVault overrides the configured default vault.
+	EnvVault = "KEYREF_VAULT"
 	// FileName is the sources configuration inside the 0700 data directory.
 	FileName = "sources.json"
 )
+
+// Reason describes how a vault selection was resolved.
+type Reason string
+
+const (
+	ReasonFlag         Reason = "--vault"
+	ReasonEnv          Reason = EnvVault
+	ReasonConfigured   Reason = "sources.json"
+	ReasonLegacyPaired Reason = "legacy paired vault inference"
+	ReasonBuiltinLocal Reason = "built-in local default"
+)
+
+// Selection is the resolved vault choice along with its provenance.
+type Selection struct {
+	Spec         Spec
+	Reason       Reason
+	Explicit     bool
+	SavedDefault bool
+}
 
 var (
 	ErrUnknown = errors.New("unknown source")
@@ -68,8 +89,9 @@ type Entry struct {
 
 // Config is the resolved sources configuration, built-ins included.
 type Config struct {
-	Default string
-	Sources map[string]Entry
+	Default    string
+	HasDefault bool
+	Sources    map[string]Entry
 }
 
 // document is the on-disk shape. Only non-built-in sources are stored.
@@ -87,16 +109,6 @@ func builtins(p config.Paths) map[string]Entry {
 		SyncName:   {Kind: KindSync},
 		RemoteName: {Kind: KindRemote},
 	}
-}
-
-func defaults(p config.Paths, paired bool) *Config {
-	cfg := &Config{Default: LocalName, Sources: builtins(p)}
-	if paired {
-		// A vault paired before sources existed must keep working:
-		// its commands used to be the only behaviour there was.
-		cfg.Default = SyncName
-	}
-	return cfg
 }
 
 // Load reads sources.json, falling back to the built-in defaults when
@@ -132,6 +144,7 @@ func Load(p config.Paths) (*Config, error) {
 			return nil, fmt.Errorf("%w: default %q", ErrUnknown, doc.Default)
 		}
 		cfg.Default = doc.Default
+		cfg.HasDefault = true
 	}
 	return cfg, nil
 }
@@ -139,7 +152,11 @@ func Load(p config.Paths) (*Config, error) {
 // save persists the default and the non-built-in sources. Callers hold
 // the configuration lock; the write itself is atomic.
 func save(p config.Paths, cfg *Config) error {
-	doc := document{Default: cfg.Default, Sources: map[string]Entry{}}
+	defaultName := ""
+	if cfg.HasDefault {
+		defaultName = cfg.Default
+	}
+	doc := document{Default: defaultName, Sources: map[string]Entry{}}
 	for name, entry := range cfg.Sources {
 		if _, built := builtins(p)[name]; built {
 			continue
@@ -153,49 +170,98 @@ func save(p config.Paths, cfg *Config) error {
 	return atomicfile.Write(Path(p), append(raw, '\n'))
 }
 
-// Ensure writes the initial configuration once. A data directory that
-// already holds a paired vault defaults to it, so upgrading the CLI does
-// not silently move existing commands onto an empty local vault.
-func Ensure(p config.Paths, paired bool) error {
-	return atomicfile.WithLock(Path(p), func() error {
-		if _, err := os.Stat(Path(p)); err == nil {
-			return nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return save(p, defaults(p, paired))
-	})
+func legacyPaired(p config.Paths) (bool, error) {
+	cachePath := filepath.Join(p.Dir, cache.CacheFileName)
+	st, err := cache.OpenReadOnly(p.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("could not open the sync cache %s: %w", cachePath, err)
+	}
+	paired, getErr := st.HasVaultID()
+	closeErr := st.Close()
+	if getErr != nil {
+		return false, fmt.Errorf("could not read the sync cache %s: %w", cachePath, getErr)
+	}
+	if closeErr != nil {
+		return false, fmt.Errorf("could not close the sync cache %s: %w", cachePath, closeErr)
+	}
+	return paired, nil
 }
 
-// Resolve picks the source for one command.
-func Resolve(p config.Paths, override string) (Spec, error) {
-	name := strings.TrimSpace(override)
-	if name == "" {
-		name = strings.TrimSpace(os.Getenv(EnvSource))
+func defaultSelection(p config.Paths, cfg *Config) (Selection, error) {
+	if cfg.HasDefault {
+		entry := cfg.Sources[cfg.Default]
+		return Selection{
+			Spec:         Spec{Name: cfg.Default, Kind: entry.Kind, Path: entry.Path},
+			Reason:       ReasonConfigured,
+			SavedDefault: true,
+		}, nil
 	}
+	paired, err := legacyPaired(p)
+	if err != nil {
+		return Selection{}, err
+	}
+	if paired {
+		entry := cfg.Sources[SyncName]
+		return Selection{
+			Spec:   Spec{Name: SyncName, Kind: entry.Kind, Path: entry.Path},
+			Reason: ReasonLegacyPaired,
+		}, nil
+	}
+	entry := cfg.Sources[LocalName]
+	return Selection{
+		Spec:   Spec{Name: LocalName, Kind: entry.Kind, Path: entry.Path},
+		Reason: ReasonBuiltinLocal,
+	}, nil
+}
+
+// DefaultSelection returns the effective default vault without applying
+// --vault or KEYREF_VAULT and without writing sources.json.
+func DefaultSelection(p config.Paths) (Selection, error) {
 	cfg, err := Load(p)
+	if err != nil {
+		return Selection{}, err
+	}
+	return defaultSelection(p, cfg)
+}
+
+// ResolveSelection resolves the vault choice through the unified priority
+// chain: --vault > KEYREF_VAULT > sources.json saved default > legacy
+// paired vault inference (sync) > local. It is strictly read-only.
+func ResolveSelection(p config.Paths, override string) (Selection, error) {
+	cfg, err := Load(p)
+	if err != nil {
+		return Selection{}, err
+	}
+	name := strings.TrimSpace(override)
+	reason := ReasonFlag
+	if name == "" {
+		name = strings.TrimSpace(os.Getenv(EnvVault))
+		reason = ReasonEnv
+	}
+	if name != "" {
+		entry, ok := cfg.Sources[name]
+		if !ok {
+			return Selection{}, fmt.Errorf("%w: %q (see keyref source list)", ErrUnknown, name)
+		}
+		return Selection{
+			Spec:     Spec{Name: name, Kind: entry.Kind, Path: entry.Path},
+			Reason:   reason,
+			Explicit: true,
+		}, nil
+	}
+	return defaultSelection(p, cfg)
+}
+
+// Resolve picks the source for one command without modifying disk state.
+func Resolve(p config.Paths, override string) (Spec, error) {
+	sel, err := ResolveSelection(p, override)
 	if err != nil {
 		return Spec{}, err
 	}
-	if name == "" {
-		name = cfg.Default
-	}
-	entry, ok := cfg.Sources[name]
-	if !ok {
-		return Spec{}, fmt.Errorf("%w: %q (see keyref source list)", ErrUnknown, name)
-	}
-	return Spec{Name: name, Kind: entry.Kind, Path: entry.Path}, nil
-}
-
-// SelectedForDiscovery selects an explicit source or a configured remote
-// default. An implicit local or sync default retains multi-source discovery.
-func SelectedForDiscovery(p config.Paths, override string) (Spec, bool, error) {
-	explicit := strings.TrimSpace(override) != "" || strings.TrimSpace(os.Getenv(EnvSource)) != ""
-	spec, err := Resolve(p, override)
-	if err != nil {
-		return Spec{}, false, err
-	}
-	return spec, explicit || spec.Kind == KindRemote, nil
+	return sel.Spec, nil
 }
 
 // CheckOperation rejects operations that have no implementation for a source.
@@ -222,7 +288,7 @@ func (c *Config) Specs() []Spec {
 }
 
 // SetDefault persists the source used when neither --vault nor
-// KEYREF_SOURCE is given.
+// KEYREF_VAULT is given.
 func SetDefault(p config.Paths, name string) error {
 	return atomicfile.WithLock(Path(p), func() error {
 		cfg, err := Load(p)
@@ -233,6 +299,7 @@ func SetDefault(p config.Paths, name string) error {
 			return fmt.Errorf("%w: %q", ErrUnknown, name)
 		}
 		cfg.Default = name
+		cfg.HasDefault = true
 		return save(p, cfg)
 	})
 }
@@ -284,6 +351,7 @@ func Remove(p config.Paths, name string) error {
 		delete(cfg.Sources, name)
 		if cfg.Default == name {
 			cfg.Default = LocalName
+			cfg.HasDefault = false
 		}
 		return save(p, cfg)
 	})

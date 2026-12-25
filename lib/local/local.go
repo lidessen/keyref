@@ -50,6 +50,8 @@ var (
 	ErrMetaTooLarge = errors.New("local entry meta is too large")
 	// ErrClosed reports an operation on a closed store.
 	ErrClosed = errors.New("local vault closed")
+	// ErrReadOnly reports a write operation on a store opened with OpenReadOnly.
+	ErrReadOnly = errors.New("local vault is read-only")
 
 	// The classification of design §17.7: an embedder must be able to
 	// tell these apart without parsing messages.
@@ -238,20 +240,53 @@ func ValidRef(ref string) bool { return refPattern.MatchString(ref) }
 // Store holds derived keys until Close. Memory wiping is best effort: Go and
 // its crypto implementation may retain copies.
 type Store struct {
-	mu       sync.RWMutex
-	db       *sql.DB
-	key      []byte
-	indexKey []byte
-	metaKey  []byte
-	id       string
+	mu            sync.RWMutex
+	db            *sql.DB
+	key           []byte
+	indexKey      []byte
+	metaKey       []byte
+	id            string
+	readOnly      bool
+	hasMetaCol    bool
+	schemaVersion int
 }
 
 // Create exclusively creates a new private store. It never overwrites a file.
 // The key is not persisted and must be retained separately by the caller.
-func Create(path string, key []byte) (*Store, error) { return open(path, key, true) }
+func Create(path string, key []byte) (*Store, error) { return open(path, key, true, false) }
 
 // Open opens an existing private store and verifies the key without creating one.
-func Open(path string, key []byte) (*Store, error) { return open(path, key, false) }
+func Open(path string, key []byte) (*Store, error) { return open(path, key, false, false) }
+
+// OpenReadOnly opens an existing private store strictly read-only without
+// migrating the schema or metadata. Legacy metadata (such as allowCommands) is
+// decoded in memory on read, and pre-meta tables continue reporting Incomplete.
+// Databases with active WAL state fail explicitly instead of using immutable=1.
+func OpenReadOnly(path string, key []byte) (*Store, error) { return open(path, key, false, true) }
+
+// checkReadOnlySQLite refuses active WAL/SHM state or WAL-mode headers so
+// read-only opens never create or modify sidecar files and never use immutable=1.
+func checkReadOnlySQLite(path string) error {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return classify(ErrInvalidStore, "invalid local vault: active WAL requires a writable open", nil)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return classify(ErrInvalidStore, "", err)
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return classify(ErrInvalidStore, "", err)
+	}
+	defer f.Close()
+	var hdr [20]byte
+	if n, err := f.Read(hdr[:]); err == nil && n == len(hdr) && string(hdr[:16]) == "SQLite format 3\x00" {
+		if hdr[18] == 2 || hdr[19] == 2 {
+			return classify(ErrInvalidStore, "invalid local vault: WAL-mode database cannot be opened safely read-only", nil)
+		}
+	}
+	return nil
+}
 
 // StoreID returns the vault's random store id (32 lowercase hex
 // characters). It is not a secret: clients bind external key material
@@ -259,24 +294,34 @@ func Open(path string, key []byte) (*Store, error) { return open(path, key, fals
 func (s *Store) StoreID() string { return s.id }
 
 // ReadStoreID returns a vault's store id without decrypting anything
-// and without creating the file. It never needs the master key.
+// and without creating or modifying the file. It never needs the master key.
 func ReadStoreID(path string) (string, error) {
 	if path == "" || !filepath.IsAbs(path) {
 		return "", ErrInvalidStore
 	}
-	if _, err := os.Lstat(path); err != nil {
+	info, err := os.Lstat(path)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", classify(ErrStoreNotFound, "", err)
 		}
 		return "", classify(ErrInvalidStore, "", err)
 	}
-	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw"}
+	if !info.Mode().IsRegular() {
+		return "", ErrInvalidStore
+	}
+	if err := checkReadOnlySQLite(path); err != nil {
+		return "", err
+	}
+	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_busy_timeout=5000"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return "", classify(ErrInvalidStore, "", err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA query_only = ON"); err != nil {
+		return "", classify(ErrInvalidStore, "", err)
+	}
 	var id string
 	if err := db.QueryRow("SELECT id FROM metadata").Scan(&id); err != nil {
 		return "", classify(ErrCorruptStore, "corrupt local vault: could not read the metadata row", err)
@@ -290,7 +335,7 @@ func ReadStoreID(path string) (string, error) {
 	return id, nil
 }
 
-func open(path string, key []byte, create bool) (*Store, error) {
+func open(path string, key []byte, create, readOnly bool) (*Store, error) {
 	if len(key) != 32 {
 		return nil, ErrInvalidKey
 	}
@@ -337,18 +382,32 @@ func open(path string, key []byte, create bool) (*Store, error) {
 	case info.Mode().Perm() != 0o600:
 		return nil, ErrInsecurePermissions
 	}
+	if readOnly {
+		if err := checkReadOnlySQLite(path); err != nil {
+			return nil, err
+		}
+	}
 	// The file must already exist; even Open must never create a replacement if
 	// it disappears between the metadata check and SQLite opening it. The
 	// driver applies busy_timeout to every physical connection, including a
 	// replacement after a cancelled or otherwise uncertain transaction.
-	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw&_busy_timeout=5000"}
+	mode := "mode=rw"
+	if readOnly {
+		mode = "mode=ro"
+	}
+	u := &url.URL{Scheme: "file", Path: path, RawQuery: mode + "&_busy_timeout=5000"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, classify(ErrInvalidStore, "", err)
 	}
 	db.SetMaxOpenConns(1)
 	fail := func(e error) (*Store, error) { _ = db.Close(); return nil, e }
-	s := &Store{db: db}
+	if readOnly {
+		if _, err := db.Exec("PRAGMA query_only = ON"); err != nil {
+			return fail(classify(ErrInvalidStore, "", err))
+		}
+	}
+	s := &Store{db: db, readOnly: readOnly}
 	wipe := func() { keycrypto.WipeKey(s.key); keycrypto.WipeKey(s.indexKey); keycrypto.WipeKey(s.metaKey) }
 	derive := func() error {
 		var e error
@@ -398,6 +457,8 @@ func open(path string, key []byte, create bool) (*Store, error) {
 			wipe()
 			return fail(classify(ErrInvalidStore, "invalid local vault: could not initialize a new vault", e))
 		}
+		s.hasMetaCol = true
+		s.schemaVersion = MetadataSchemaVersion
 	} else {
 		var blob []byte
 		var blobLen int64
@@ -425,16 +486,33 @@ func open(path string, key []byte, create bool) (*Store, error) {
 			return fail(ErrInvalidKey)
 		}
 		keycrypto.WipeKey(plain)
-		// Vaults created before encrypted meta existed get the nullable
-		// column. Their rows have no ref stored, so they stay out of List
-		// until Use can backfill accurate meta from an authorized read.
-		if e := ensureMetaColumn(db); e != nil {
-			wipe()
-			return fail(classify(ErrCorruptStore, "corrupt local vault: could not migrate the schema", e))
-		}
-		if e := s.migrateExpectedCommands(); e != nil {
-			wipe()
-			return fail(classify(ErrCorruptStore, "could not migrate local credential metadata", e))
+		if readOnly {
+			hasMeta, e := hasMetaColumn(context.Background(), db)
+			if e != nil {
+				wipe()
+				return fail(classify(ErrCorruptStore, "corrupt local vault: could not inspect the schema", e))
+			}
+			var version int
+			if e := db.QueryRow("PRAGMA user_version").Scan(&version); e != nil {
+				wipe()
+				return fail(classify(ErrCorruptStore, "corrupt local vault: could not read the schema version", e))
+			}
+			s.hasMetaCol = hasMeta
+			s.schemaVersion = version
+		} else {
+			// Vaults created before encrypted meta existed get the nullable
+			// column. Their rows have no ref stored, so they stay out of List
+			// until Use can backfill accurate meta from an authorized read.
+			if e := ensureMetaColumn(db); e != nil {
+				wipe()
+				return fail(classify(ErrCorruptStore, "corrupt local vault: could not migrate the schema", e))
+			}
+			if e := s.migrateExpectedCommands(); e != nil {
+				wipe()
+				return fail(classify(ErrCorruptStore, "could not migrate local credential metadata", e))
+			}
+			s.hasMetaCol = true
+			s.schemaVersion = MetadataSchemaVersion
 		}
 	}
 	return s, nil
@@ -543,6 +621,9 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 	defer s.mu.RUnlock()
 	if s.db == nil {
 		return false, ErrClosed
+	}
+	if s.readOnly {
+		return false, ErrReadOnly
 	}
 	if !ValidRef(ref) {
 		return false, ErrInvalidRef
@@ -675,7 +756,49 @@ func (s *Store) openMeta(id string, blob []byte) (*Meta, error) {
 	var m Meta
 	dec := json.NewDecoder(bytes.NewReader(plain))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
+	if s.readOnly && s.schemaVersion < MetadataSchemaVersion {
+		type legacyPolicy struct {
+			AllowedHosts     []string  `json:"allowedHosts"`
+			ExpectedCommands *[]string `json:"expectedCommands,omitempty"`
+			AllowCommands    *[]string `json:"allowCommands,omitempty"`
+			AllowArgv        bool      `json:"allowArgv,omitempty"`
+		}
+		type legacyMeta struct {
+			V           int          `json:"v"`
+			Ref         string       `json:"ref"`
+			Description string       `json:"description"`
+			Masked      string       `json:"masked"`
+			Bytes       int          `json:"bytes"`
+			UpdatedAt   int64        `json:"updated_at"`
+			Policy      legacyPolicy `json:"policy"`
+			Type        string       `json:"type,omitempty"`
+			Username    string       `json:"username,omitempty"`
+			URL         string       `json:"url,omitempty"`
+			Host        string       `json:"host,omitempty"`
+			Port        int          `json:"port,omitempty"`
+			SSHAuth     string       `json:"sshAuth,omitempty"`
+			Fingerprint string       `json:"fingerprint,omitempty"`
+		}
+		var lm legacyMeta
+		if err := dec.Decode(&lm); err != nil {
+			return nil, classify(ErrCorruptStore, "", err)
+		}
+		m = Meta{
+			V: lm.V, Ref: lm.Ref, Description: lm.Description, Masked: lm.Masked,
+			Bytes: lm.Bytes, UpdatedAt: lm.UpdatedAt, Type: lm.Type,
+			Username: lm.Username, URL: lm.URL, Host: lm.Host, Port: lm.Port,
+			SSHAuth: lm.SSHAuth, Fingerprint: lm.Fingerprint,
+			Policy: Policy{
+				AllowedHosts: lm.Policy.AllowedHosts,
+				AllowArgv:    lm.Policy.AllowArgv,
+			},
+		}
+		if lm.Policy.ExpectedCommands != nil {
+			m.Policy.ExpectedCommands = *lm.Policy.ExpectedCommands
+		} else if lm.Policy.AllowCommands != nil {
+			m.Policy.ExpectedCommands = *lm.Policy.AllowCommands
+		}
+	} else if err := dec.Decode(&m); err != nil {
 		return nil, classify(ErrCorruptStore, "", err)
 	}
 	var extra any
@@ -709,6 +832,9 @@ func (s *Store) List(ctx context.Context) ([]Meta, error) {
 	defer s.mu.RUnlock()
 	if s.db == nil {
 		return nil, ErrClosed
+	}
+	if !s.hasMetaCol {
+		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT substr(id,1,33), substr(meta,1,?) FROM entries WHERE meta IS NOT NULL", maxMeta+1)
 	if err != nil {
@@ -749,6 +875,20 @@ func (s *Store) Stat(ctx context.Context, ref string) (*Meta, error) {
 		// An invalid ref can have no row at all: reads still hash what
 		// they are given, so it simply misses (design §6.1).
 		return nil, ErrNotFound
+	}
+	if !s.hasMetaCol {
+		var one int
+		err = s.db.QueryRowContext(ctx, "SELECT 1 FROM entries WHERE id = ?", id).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not read the entry", err)
+		}
+		return &Meta{
+			V: 1, Ref: ref, Masked: "***", Incomplete: true,
+			Policy: Policy{AllowedHosts: []string{}},
+		}, nil
 	}
 	var blob []byte
 	err = s.db.QueryRowContext(ctx, "SELECT substr(meta,1,?) FROM entries WHERE id = ?", maxMeta+1, id).Scan(&blob)
@@ -908,7 +1048,12 @@ func (s *Store) read(ctx context.Context, ref string) ([]byte, *Meta, error) {
 	}
 	var blob, metaBlob []byte
 	var blobLen int64
-	if err = s.db.QueryRowContext(ctx, "SELECT substr(blob,1,?),length(blob),substr(meta,1,?) FROM entries WHERE id = ?", maxValue+29, maxMeta+1, id).Scan(&blob, &blobLen, &metaBlob); errors.Is(err, sql.ErrNoRows) {
+	if !s.hasMetaCol {
+		err = s.db.QueryRowContext(ctx, "SELECT substr(blob,1,?),length(blob) FROM entries WHERE id = ?", maxValue+29, id).Scan(&blob, &blobLen)
+	} else {
+		err = s.db.QueryRowContext(ctx, "SELECT substr(blob,1,?),length(blob),substr(meta,1,?) FROM entries WHERE id = ?", maxValue+29, maxMeta+1, id).Scan(&blob, &blobLen, &metaBlob)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	} else if err != nil {
 		return nil, nil, sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not read the entry", err)
@@ -948,6 +1093,9 @@ func (s *Store) read(ctx context.Context, ref string) ([]byte, *Meta, error) {
 // Compare both ciphertexts before writing: a concurrent replacement or
 // deletion must never receive metadata derived from the old value.
 func (s *Store) backfillMeta(ctx context.Context, ref, id string, blob, oldMeta, plain []byte) error {
+	if s.readOnly {
+		return nil
+	}
 	if !ValidRef(ref) {
 		return nil // legacy refs remain usable, but cannot enter the new index
 	}
@@ -1005,6 +1153,9 @@ func (s *Store) Delete(ctx context.Context, ref string) error {
 	defer s.mu.RUnlock()
 	if s.db == nil {
 		return ErrClosed
+	}
+	if s.readOnly {
+		return ErrReadOnly
 	}
 	id, err := s.entryID(ref)
 	if err != nil {

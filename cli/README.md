@@ -34,7 +34,7 @@ Commands (design §12.2 and §17, implemented):
 | `keyref --version` | Print the CLI version; the MCP `serverInfo.version` is the same value |
 | `keyref sync` | Pull the ciphertext within the granted scope |
 | `keyref server` | View or set the sync server URL |
-| `keyref mcp [--vault NAME]` | JSON-RPC 2.0 (MCP) over stdio: the tools are only `list` / `get` / `exec`, with a single vault (design §7.8). The source is selected once at startup by the usual order (`--vault`, `KEYREF_SOURCE`, the configured default, `local`) and stays fixed for the whole session, so one server serves either source with the same three tools (design §17.5) |
+| `keyref mcp [--vault NAME]` | JSON-RPC 2.0 (MCP) over stdio: the tools are only `list` / `get` / `exec`, with a single vault (design §7.8). The source is selected once at startup by the usual order (`--vault`, `KEYREF_VAULT`, the configured default, `local`) and stays fixed for the whole session, so one server serves either source with the same three tools (design §17.5) |
 
 On the paired vault there is no `reveal`, no `export` and no `--print`; the JSON of `get` has no `value` field.
 
@@ -42,7 +42,7 @@ On the paired vault there is no `reveal`, no `export` and no `--print`; the JSON
 
 By default, `keyref list` shows entries across initialized local vaults, the signed-in account vault, and the paired vault if present. If the configured account vault is signed out or its session has expired, automatic discovery lists the other available vaults and prints a warning to stderr. Listing still fails if no vault is available or the remote vault is selected directly. Output identifies each source, including when a ref appears in multiple vaults. `keyref list --vault NAME` selects a source. Use `--type login` to match an entry type and `--url github.com` (or a full URL) to match a hostname. Hostnames are case-insensitive; a filter with a port requires that port, while a filter without one matches any port. Both filters can be combined and work with `--format json`. The MCP `list` tool accepts the same optional `type` and `url` filters. Entries without a URL do not match a URL filter.
 
-`keyref set REF` writes to the only initialized writable vault. With several writable vaults, choose one with `--vault NAME`. The `KEYREF_SOURCE` environment variable also selects a source for either command. Other source-aware commands use the configured default when neither override is provided.
+`keyref set REF` writes to the only initialized writable vault. With several writable vaults, choose one with `--vault NAME`. The `KEYREF_VAULT` environment variable also selects a source for either command. Other source-aware commands use the configured default when neither override is provided.
 
 | Source | Kind | Notes |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Create a local login with `keyref set login-ref --username NAME --url URL` and s
 
 The caller supplies the absolute path of a trusted subcommand and an injectable login item. For a synchronized item, the CLI must be paired and unlocked. Keyref runs the synchronized authorization flow, including waiting for one owner decision when its meta says `sensitivity = approval` or this device holds no usable `use` grant (protocol v2 I). After authorization, `username` and `value` are read from the same decryption and written to the child's anonymous stdin pipe as two separate lines, in that order, each line terminated by LF, after which the input is closed. Each field must be 1 to 1024 bytes of UTF-8 and must not contain CR, LF or NUL. If the item or a field is missing, unsupported or fails validation, the child is not started. Both fields join the byte-stream redaction of the child's output and are replaced with the marker `***`. The replacement acts on raw bytes and may therefore change machine-readable content such as JSON. This entry point is for CLI use only.
 
-Neowind's `run --login REF` launches `keyref` from its `PATH` and reads the login item through `--stdin-login`. For a local login, `keyref set REF --type login --vault NAME` creates a compatible entry from hidden terminal input. Use `KEYREF_SOURCE=NAME` when launching Neowind to select a particular configured vault.
+Neowind's `run --login REF` launches `keyref` from its `PATH` and reads the login item through `--stdin-login`. For a local login, `keyref set REF --type login --vault NAME` creates a compatible entry from hidden terminal input. Use `KEYREF_VAULT=NAME` when launching Neowind to select a particular configured vault.
 
 `--stdin-login` is mutually exclusive with `--stdin` and `--pty`. The same item cannot be used in another injection position at the same time. `--env` and the ordinary `--pass` of other items follow the original rules. Keyref validates the command policy; the consuming program validates where the secret actually ends up.
 

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
@@ -60,7 +61,15 @@ func cmdTransfer(command string, args []string) int {
 		return fatalf(2, "--%s requires a local source name", sourceFlag)
 	}
 
-	p := mustPaths()
+	var p config.Paths
+	if *dryRun {
+		p, err = config.Locate()
+		if err != nil {
+			return fatalf(1, "%v", err)
+		}
+	} else {
+		p = mustPaths()
+	}
 	spec, err := source.Resolve(p, *name)
 	if err != nil {
 		return fatalf(2, "%v", err)
@@ -68,12 +77,22 @@ func cmdTransfer(command string, args []string) int {
 	if spec.Kind != source.KindLocal {
 		return fatalf(2, "--%s source %q must be a local vault", sourceFlag, spec.Name)
 	}
-	c, err := loadRemoteSource(p)
+	var c *remoteClient
+	if *dryRun {
+		c, err = loadRemoteSourceReadOnly(p)
+	} else {
+		c, err = loadRemoteSource(p)
+	}
 	if err != nil {
 		return remoteSessionError(err)
 	}
 	defer clear(c.session.VaultKey)
-	vault, err := openLocal(p, spec)
+	var vault *local.Store
+	if *dryRun {
+		vault, err = openLocalReadOnly(p, spec)
+	} else {
+		vault, err = openLocal(p, spec)
+	}
 	if err != nil {
 		return localOpenError(err)
 	}

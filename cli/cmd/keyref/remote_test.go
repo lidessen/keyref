@@ -29,7 +29,7 @@ func remoteTestPaths(t *testing.T) config.Paths {
 	dir := t.TempDir()
 	t.Setenv(config.EnvHome, dir)
 	t.Setenv(config.EnvServer, "")
-	t.Setenv("KEYREF_SOURCE", "")
+	t.Setenv("KEYREF_VAULT", "")
 	t.Setenv("KEYREF_KEYRING_DIR", filepath.Join(dir, "keyring"))
 	p, err := config.Resolve()
 	if err != nil {
@@ -132,7 +132,7 @@ func TestRemoteLogin(t *testing.T) {
 	if got := config.Origin(p); got != remoteTestOrigin {
 		t.Fatalf("saved origin = %q, want %q", got, remoteTestOrigin)
 	}
-	spec, err := resolveSource(p, "")
+	spec, err := source.Resolve(p, "")
 	if err != nil || spec.Name != source.RemoteName {
 		t.Fatalf("default source = %q, error = %v", spec.Name, err)
 	}
@@ -140,7 +140,7 @@ func TestRemoteLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("Already signed in to "+remoteTestOrigin+" (expires "+exp.Format(time.RFC3339)+").\n", "--default")
-	spec, err = resolveSource(p, "")
+	spec, err = source.Resolve(p, "")
 	if err != nil || spec.Name != source.RemoteName {
 		t.Fatalf("default source after reuse = %q, error = %v", spec.Name, err)
 	}

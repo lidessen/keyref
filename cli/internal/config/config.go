@@ -43,9 +43,8 @@ type Paths struct {
 	LockFile   string // `keyref lock` flag (0600)
 }
 
-// Resolve returns the data-directory layout, creating the directory
-// with mode 0700.
-func Resolve() (Paths, error) {
+// Locate returns the data-directory layout without touching the filesystem.
+func Locate() (Paths, error) {
 	dir := os.Getenv(EnvHome)
 	if dir == "" {
 		base, err := os.UserConfigDir()
@@ -54,18 +53,36 @@ func Resolve() (Paths, error) {
 		}
 		dir = filepath.Join(base, "keyref")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return Paths{}, fmt.Errorf("config: create data directory: %w", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return Paths{}, fmt.Errorf("config: enforce directory mode: %w", err)
-	}
 	return Paths{
 		Dir:        dir,
 		ServerFile: filepath.Join(dir, serverFile),
 		CacheFile:  filepath.Join(dir, "cache.sqlite"),
 		LockFile:   filepath.Join(dir, lockFile),
 	}, nil
+}
+
+// EnsureDir creates the data directory and enforces mode 0700.
+func EnsureDir(p Paths) error {
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		return fmt.Errorf("config: create data directory: %w", err)
+	}
+	if err := os.Chmod(p.Dir, 0o700); err != nil {
+		return fmt.Errorf("config: enforce directory mode: %w", err)
+	}
+	return nil
+}
+
+// Resolve returns the data-directory layout, creating the directory
+// with mode 0700.
+func Resolve() (Paths, error) {
+	p, err := Locate()
+	if err != nil {
+		return Paths{}, err
+	}
+	if err := EnsureDir(p); err != nil {
+		return Paths{}, err
+	}
+	return p, nil
 }
 
 // Origin returns the effective origin: KEYREF_SERVER wins over the

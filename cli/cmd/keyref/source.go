@@ -14,12 +14,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/localvault"
 	"github.com/lidessen/keyref/cli/internal/meta"
-	"github.com/lidessen/keyref/cli/internal/session"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exec"
 	"github.com/lidessen/keyref/lib/exitcode"
@@ -63,41 +61,11 @@ func secretStoreOrError() (keyring.SecretStore, error) {
 	return keyring.OSKeyring{}, nil
 }
 
-// resolveSource applies --vault, KEYREF_SOURCE and the configured
-// default. The one-time default is recorded on the first command in a
-// data directory: a vault paired before sources existed keeps the
-// paired vault, so upgrading never moves existing commands onto an
-// empty local vault.
-func resolveSource(p config.Paths, override string) (source.Spec, error) {
-	if _, err := os.Stat(source.Path(p)); errors.Is(err, os.ErrNotExist) {
-		paired := false
-		// Only look for a paired vault when its cache exists: a
-		// local-only installation never grows a cache.sqlite. An
-		// existing cache that cannot be read fails the command instead
-		// of counting as "not paired" — that would write `local` as the
-		// permanent default on a transient error (review 2026-11).
-		if _, statErr := os.Stat(p.CacheFile); statErr == nil {
-			st, err := cache.Open(p.Dir)
-			if err != nil {
-				return source.Spec{}, fmt.Errorf("could not open the sync cache %s: %w", p.CacheFile, err)
-			}
-			v, ok, getErr := st.GetKV(session.KVVaultID)
-			closeErr := st.Close()
-			if getErr != nil {
-				return source.Spec{}, fmt.Errorf("could not read the sync cache %s: %w", p.CacheFile, getErr)
-			}
-			if closeErr != nil {
-				return source.Spec{}, fmt.Errorf("could not close the sync cache %s: %w", p.CacheFile, closeErr)
-			}
-			paired = ok && len(v) > 0
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return source.Spec{}, fmt.Errorf("could not stat %s: %w", p.CacheFile, statErr)
-		}
-		if err := source.Ensure(p, paired); err != nil {
-			return source.Spec{}, err
-		}
+func secretStoreReadOnlyOrError() (keyring.SecretStore, error) {
+	if dir := os.Getenv("KEYREF_KEYRING_DIR"); dir != "" {
+		return keyring.OpenDirStoreReadOnly(dir)
 	}
-	return source.Resolve(p, override)
+	return keyring.OSKeyring{}, nil
 }
 
 // checkPrivateDir reports the reason a vault's directory is unusable.
@@ -140,9 +108,21 @@ func localOpenError(err error) int {
 	return fatalf(localOpenCode(err), "%v", err)
 }
 
-// openLocal opens a local source's vault. The master key is wiped as
-// soon as the backend has derived its own keys from it.
+// openLocal opens a local source's vault for writing (retaining schema
+// and metadata migration). The master key is wiped as soon as the backend
+// has derived its own keys from it.
 func openLocal(p config.Paths, spec source.Spec) (*local.Store, error) {
+	return openLocalMode(p, spec, false)
+}
+
+// openLocalReadOnly opens a local source's vault strictly read-only
+// without creating keyring directories, changing permissions, or migrating
+// schema or metadata.
+func openLocalReadOnly(p config.Paths, spec source.Spec) (*local.Store, error) {
+	return openLocalMode(p, spec, true)
+}
+
+func openLocalMode(p config.Paths, spec source.Spec, readOnly bool) (*local.Store, error) {
 	if _, err := os.Stat(spec.Path); errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("local source %q has no vault yet; run `keyref init --vault %s`", spec.Name, spec.Name)
 	}
@@ -152,7 +132,13 @@ func openLocal(p config.Paths, spec source.Spec) (*local.Store, error) {
 	if locked(p) {
 		return nil, errLocalLocked
 	}
-	ks, err := secretStoreOrError()
+	var ks keyring.SecretStore
+	var err error
+	if readOnly {
+		ks, err = secretStoreReadOnlyOrError()
+	} else {
+		ks, err = secretStoreOrError()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +147,12 @@ func openLocal(p config.Paths, spec source.Spec) (*local.Store, error) {
 		return nil, err
 	}
 	defer secret.Wipe(key)
-	vault, err := localvault.Open(spec, key)
+	var vault *local.Store
+	if readOnly {
+		vault, err = localvault.OpenReadOnly(spec, key)
+	} else {
+		vault, err = localvault.Open(spec, key)
+	}
 	if err != nil {
 		// The library's classification decides the wording (design
 		// §17.7): an embedder and the CLI say the same thing about the
@@ -215,7 +206,15 @@ func cmdSource(args []string) int {
 		if len(args) != 1 {
 			return fatalf(2, "usage: keyref source list")
 		}
-		cfg, err := source.Load(mustPaths())
+		p, err := config.Locate()
+		if err != nil {
+			return fatalf(1, "%v", err)
+		}
+		cfg, err := source.Load(p)
+		if err != nil {
+			return fatalf(1, "%v", err)
+		}
+		def, err := source.DefaultSelection(p)
 		if err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -225,7 +224,7 @@ func cmdSource(args []string) int {
 				where = "paired vault"
 			}
 			mark := ""
-			if spec.Name == cfg.Default {
+			if spec.Name == def.Spec.Name {
 				mark = "  (default)"
 			}
 			fmt.Printf("%-16s %-6s %s%s\n", spec.Name, spec.Kind, where, mark)
@@ -233,7 +232,11 @@ func cmdSource(args []string) int {
 		return 0
 	case "default":
 		if len(args) == 1 {
-			spec, err := resolveSource(mustPaths(), "")
+			p, err := config.Locate()
+			if err != nil {
+				return fatalf(1, "%v", err)
+			}
+			spec, err := source.Resolve(p, "")
 			if err != nil {
 				return fatalf(1, "%v", err)
 			}
@@ -307,7 +310,7 @@ func cmdInit(args []string) int {
 		return parseExit(err)
 	}
 	p := mustPaths()
-	spec, err := resolveSource(p, *sourceName)
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
@@ -418,11 +421,11 @@ func cmdSet(args []string) int {
 	}
 	p := mustPaths()
 	if isSSH {
-		selectedSpec, selected, err := source.SelectedForDiscovery(p, *sourceName)
+		sel, err := source.ResolveSelection(p, *sourceName)
 		if err != nil {
 			return fatalf(2, "%v", err)
 		}
-		if selected && selectedSpec.Kind != source.KindLocal {
+		if (sel.Explicit || sel.SavedDefault) && sel.Spec.Kind != source.KindLocal {
 			return fatalf(2, "SSH credentials are supported on local vaults")
 		}
 	}
@@ -534,7 +537,7 @@ func cmdRename(args []string) int {
 		return fatalf(2, "the source and destination refs must differ")
 	}
 	p := mustPaths()
-	spec, err := resolveSource(p, *sourceName)
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
@@ -582,7 +585,7 @@ func cmdDelete(args []string) int {
 		return fatalf(2, "usage: keyref delete <ref> [--vault NAME]")
 	}
 	p := mustPaths()
-	spec, err := resolveSource(p, *sourceName)
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
@@ -666,7 +669,7 @@ func readConfirmLine(r io.Reader) (string, error) {
 // --reveal it never decrypts the secret; --reveal writes the raw secret
 // bytes to stdout and nothing else.
 func runLocalGet(p config.Paths, spec source.Spec, ref, format string, reveal bool) int {
-	vault, err := openLocal(p, spec)
+	vault, err := openLocalReadOnly(p, spec)
 	if err != nil {
 		return localOpenError(err)
 	}
@@ -730,7 +733,7 @@ func localEntry(m local.Meta) meta.Entry {
 // localList reads every local entry's meta. The secret column is
 // never read: list decrypts the meta blob only.
 func localList(p config.Paths, spec source.Spec) ([]meta.Entry, int) {
-	vault, err := openLocal(p, spec)
+	vault, err := openLocalReadOnly(p, spec)
 	if err != nil {
 		return nil, localOpenError(err)
 	}
@@ -855,7 +858,13 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 	if len(opts.Replies) > 0 {
 		return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "--reply is not supported by local sources; use --stdin for a local secret, or an approval item from a synchronized source")
 	}
-	vault, err := openLocal(p, spec)
+	var vault *local.Store
+	var err error
+	if opts.DryRun {
+		vault, err = openLocalReadOnly(p, spec)
+	} else {
+		vault, err = openLocal(p, spec)
+	}
 	if err != nil {
 		// opts.Stderr is the caller's channel: the CLI passes the
 		// process stderr, the MCP exec tool passes the buffer that

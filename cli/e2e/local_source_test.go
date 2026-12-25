@@ -397,7 +397,7 @@ func TestLocalSourceWithAnEnvironmentKey(t *testing.T) {
 	}
 }
 
-// Several local vaults can coexist; --vault, KEYREF_SOURCE and the
+// Several local vaults can coexist; --vault, KEYREF_VAULT and the
 // configured default each pick one.
 func TestLocalSourceSelection(t *testing.T) {
 	_, _, env := localHome(t)
@@ -436,10 +436,10 @@ func TestLocalSourceSelection(t *testing.T) {
 	if retired := localRun(t, env, "", "get", "my-ref", "--source", "work"); retired.code != 2 {
 		t.Fatalf("get with retired --source flag exited %d, want 2", retired.code)
 	}
-	// KEYREF_SOURCE finds it too.
-	byEnv := localRevealRun(t, append(env, "KEYREF_SOURCE=work"), "get", "my-ref", "--reveal")
+	// KEYREF_VAULT finds it too.
+	byEnv := localRevealRun(t, append(env, "KEYREF_VAULT=work"), "get", "my-ref", "--reveal")
 	if byEnv.code != 0 || byEnv.stdout != localSecret {
-		t.Fatalf("get with KEYREF_SOURCE = %q (exit %d): %s", byEnv.stdout, byEnv.code, byEnv.stderr)
+		t.Fatalf("get with KEYREF_VAULT = %q (exit %d): %s", byEnv.stdout, byEnv.code, byEnv.stderr)
 	}
 	// And so does the configured default.
 	if run := localRun(t, env, "", "source", "default", "work"); run.code != 0 {

@@ -64,7 +64,7 @@ func cmdImportEnv(args []string) int {
 	if err != nil {
 		return importEnvDiagnostic(1, "SOURCE_ERROR", parsed)
 	}
-	spec, err := resolveSource(p, *sourceName)
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return importEnvDiagnostic(1, "SOURCE_ERROR", parsed)
 	}

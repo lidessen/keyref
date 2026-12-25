@@ -2,9 +2,12 @@ package cache
 
 import (
 	"bytes"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/lidessen/keyref/proto/wire"
 )
@@ -250,5 +253,106 @@ func TestCacheHoldsNoPlaintext(t *testing.T) {
 	}
 	if !bytes.Contains(raw, item.SecretCiphertext) {
 		t.Fatal("ciphertext not persisted")
+	}
+}
+
+func TestOpenReadOnlyBehaviorAndInvariance(t *testing.T) {
+	// Missing dir / missing cache must not create anything.
+	missingDir := filepath.Join(t.TempDir(), "missing")
+	if _, err := OpenReadOnly(missingDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenReadOnly on missing dir = %v, want os.ErrNotExist", err)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Fatalf("OpenReadOnly created missing dir: %v", err)
+	}
+
+	// Existing cache: verify no bytes/perm/mtime change and writes fail with ErrReadOnly.
+	s, dir := openTemp(t)
+	if err := s.SetKV("vault_id", []byte("vault-123")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, CacheFileName)
+	past := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	beforeData, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired, err := ro.HasVaultID()
+	if err != nil || !paired {
+		t.Fatalf("HasVaultID = %v, %v; want true", paired, err)
+	}
+	if err := ro.SetKV("x", []byte("y")); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("SetKV on read-only = %v, want ErrReadOnly", err)
+	}
+	if err := ro.DeleteKV("vault_id"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("DeleteKV on read-only = %v, want ErrReadOnly", err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	afterData, _ := os.ReadFile(path)
+	afterInfo, _ := os.Stat(path)
+	if !bytes.Equal(beforeData, afterData) || afterInfo.Mode().Perm() != beforeInfo.Mode().Perm() || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatal("OpenReadOnly mutated cache file bytes, permissions, or mtime")
+	}
+
+	// Corrupt non-SQLite cache fails explicitly.
+	corruptDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(corruptDir, CacheFileName), []byte("not-a-sqlite-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(corruptDir); err == nil {
+		t.Fatal("OpenReadOnly accepted corrupt cache")
+	}
+
+	// Active WAL sidecar fails explicitly.
+	walDir := t.TempDir()
+	ws, err := Open(walDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.Close()
+	if err := os.WriteFile(filepath.Join(walDir, CacheFileName+"-wal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(walDir); err == nil {
+		t.Fatal("OpenReadOnly accepted active WAL sidecar")
+	}
+
+	// WAL-mode DB header (even without sidecar files) fails explicitly.
+	walModeDir := t.TempDir()
+	dbPath := filepath.Join(walModeDir, CacheFileName)
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA journal_mode = WAL; CREATE TABLE kv(k TEXT PRIMARY KEY, v BLOB NOT NULL);"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	_ = os.Remove(dbPath + "-wal")
+	_ = os.Remove(dbPath + "-shm")
+	if _, err := OpenReadOnly(walModeDir); err == nil {
+		t.Fatal("OpenReadOnly accepted WAL-mode database")
 	}
 }

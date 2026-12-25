@@ -41,21 +41,33 @@ type Identity struct {
 // public key as uppercase hex grouped in fours, A1B2-C3D4-E5F6-7890.
 var fingerprintRe = regexp.MustCompile(`^[0-9A-F]{4}(-[0-9A-F]{4}){3}$`)
 
-// LoadOrCreate returns the device identity from the keyring, generating
-// and persisting a fresh one on first run (keyref pair).
-func LoadOrCreate(st keyring.SecretStore) (*Identity, error) {
+// ErrNotFound reports that no CLI device identity is stored in the keyring.
+var ErrNotFound = errors.New("device: identity not found")
+
+// Load returns the existing device identity from the keyring without
+// generating or persisting new keys.
+func Load(st keyring.SecretStore) (*Identity, error) {
 	hb64, hpkeErr := st.Get(Service, UserHPKE)
 	sb64, signErr := st.Get(Service, UserSign)
 	if hpkeErr == nil && signErr == nil {
-		id, err := decodeIdentity(hb64, sb64)
-		if err != nil {
-			return nil, err
-		}
+		return decodeIdentity(hb64, sb64)
+	}
+	if errors.Is(hpkeErr, keyring.ErrNotFound) && errors.Is(signErr, keyring.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return nil, fmt.Errorf("device: load keys: hpke: %v; sign: %v", hpkeErr, signErr)
+}
+
+// LoadOrCreate returns the device identity from the keyring, generating
+// and persisting a fresh one on first run (keyref pair).
+func LoadOrCreate(st keyring.SecretStore) (*Identity, error) {
+	id, err := Load(st)
+	if err == nil {
 		return id, nil
 	}
-	if !errors.Is(hpkeErr, keyring.ErrNotFound) || !errors.Is(signErr, keyring.ErrNotFound) {
-		// A real keyring failure must not silently regenerate the keys.
-		return nil, fmt.Errorf("device: load keys: hpke: %v; sign: %v", hpkeErr, signErr)
+	if !errors.Is(err, ErrNotFound) {
+		// A real keyring failure (or half-written identity) must not silently regenerate the keys.
+		return nil, err
 	}
 	keys, err := crypto.GenerateDeviceKeys()
 	if err != nil {

@@ -26,7 +26,7 @@ func doctorFixture(t *testing.T) config.Paths {
 		t.Fatal(err)
 	}
 	t.Setenv("KEYREF_HOME", dir)
-	t.Setenv("KEYREF_SOURCE", "")
+	t.Setenv(source.EnvVault, "")
 	key := bytes.Repeat([]byte{7}, 32)
 	t.Setenv("KEYREF_LOCAL_MASTER", base64.StdEncoding.EncodeToString(key))
 	vault, err := local.Create(filepath.Join(dir, "local.db"), key)
@@ -135,18 +135,25 @@ func TestDoctorResolutionPrecedenceAndMissing(t *testing.T) {
 	if err := os.WriteFile(source.Path(p), []byte(`{"default":"sync"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ env, override, name, reason string }{{"", "", "sync", "sources.json"}, {"local", "", "local", "KEYREF_SOURCE"}, {"local", "sync", "sync", "--vault"}} {
-		t.Setenv("KEYREF_SOURCE", tc.env)
-		spec, reason, err := doctorSource(p, tc.override)
-		if err != nil || spec.Name != tc.name || reason != tc.reason {
-			t.Fatalf("got %s %s %v", spec.Name, reason, err)
+	for _, tc := range []struct {
+		env, override, name string
+		reason              source.Reason
+	}{
+		{"", "", "sync", source.ReasonConfigured},
+		{"local", "", "local", source.ReasonEnv},
+		{"local", "sync", "sync", source.ReasonFlag},
+	} {
+		t.Setenv(source.EnvVault, tc.env)
+		sel, err := source.ResolveSelection(p, tc.override)
+		if err != nil || sel.Spec.Name != tc.name || sel.Reason != tc.reason {
+			t.Fatalf("got %s %s %v", sel.Spec.Name, sel.Reason, err)
 		}
 	}
 	missing := filepath.Join(t.TempDir(), "missing")
 	t.Setenv("KEYREF_HOME", missing)
-	t.Setenv("KEYREF_SOURCE", "")
+	t.Setenv(source.EnvVault, "")
 	t.Setenv("KEYREF_LOCAL_MASTER", "invalid")
-	paths, err := readOnlyPaths()
+	paths, err := config.Locate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +181,9 @@ func TestDoctorLegacyPairingAndActiveWAL(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	spec, reason, err := doctorSource(p, "")
-	if err != nil || spec.Name != "sync" || reason != "legacy paired vault migration" {
-		t.Fatalf("legacy source: %+v %s %v", spec, reason, err)
+	sel, err := source.ResolveSelection(p, "")
+	if err != nil || sel.Spec.Name != "sync" || sel.Reason != source.ReasonLegacyPaired {
+		t.Fatalf("legacy source: %+v %v", sel, err)
 	}
 	if _, err = os.Stat(source.Path(p)); !os.IsNotExist(err) {
 		t.Fatal("legacy source inspection wrote configuration")
@@ -184,7 +191,7 @@ func TestDoctorLegacyPairingAndActiveWAL(t *testing.T) {
 	if err = os.WriteFile(p.CacheFile+"-wal", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = doctorSource(p, ""); err == nil {
+	if _, err = source.ResolveSelection(p, ""); err == nil {
 		t.Fatal("active WAL was silently ignored")
 	}
 }
@@ -270,9 +277,9 @@ func TestDoctorRemoteSession(t *testing.T) {
 	ringDir := filepath.Join(dir, "ring")
 	t.Setenv(config.EnvHome, dir)
 	t.Setenv(config.EnvServer, "")
-	t.Setenv("KEYREF_SOURCE", "local")
+	t.Setenv(source.EnvVault, "local")
 	t.Setenv("KEYREF_KEYRING_DIR", ringDir)
-	p, err := readOnlyPaths()
+	p, err := config.Locate()
 	if err != nil {
 		t.Fatal(err)
 	}

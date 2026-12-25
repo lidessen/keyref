@@ -68,6 +68,9 @@ func (s *Store) Import(ctx context.Context, items []ImportItem) ([]ImportStatus,
 	if s.db == nil {
 		return nil, ErrClosed
 	}
+	if s.readOnly {
+		return nil, ErrReadOnly
+	}
 	if len(items) > maxImportItems {
 		return nil, ErrInvalidStore
 	}

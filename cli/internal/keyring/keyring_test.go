@@ -93,3 +93,39 @@ func TestOSKeyringConformance(t *testing.T) {
 	var st SecretStore = OSKeyring{}
 	_ = st
 }
+
+func TestOpenDirStoreReadOnlyHasNoSideEffects(t *testing.T) {
+	base := t.TempDir()
+	missing := filepath.Join(base, "missing-ring")
+	st, err := OpenDirStoreReadOnly(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Get("keyref", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get on missing read-only dir: %v, want ErrNotFound", err)
+	}
+	if err := st.Set("keyref", "x", "val"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Set on read-only dir: %v, want ErrReadOnly", err)
+	}
+	if err := st.Delete("keyref", "x"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Delete on read-only dir: %v, want ErrReadOnly", err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("OpenDirStoreReadOnly created directory: %v", err)
+	}
+
+	existing := filepath.Join(base, "existing-ring")
+	if err := os.Mkdir(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenDirStoreReadOnly(existing); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Fatalf("OpenDirStoreReadOnly changed dir mode to %o, want 0755", fi.Mode().Perm())
+	}
+}

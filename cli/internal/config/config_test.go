@@ -60,3 +60,35 @@ func TestResolveCreatesDirWith0700(t *testing.T) {
 		t.Fatalf("dir mode %o, want 0700", fi.Mode().Perm())
 	}
 }
+
+func TestLocateHasNoFilesystemSideEffects(t *testing.T) {
+	base := t.TempDir()
+	missing := filepath.Join(base, "missing-home")
+	t.Setenv(EnvHome, missing)
+	p, err := Locate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Dir != missing || p.CacheFile != filepath.Join(missing, "cache.sqlite") || p.LockFile != filepath.Join(missing, "locked") {
+		t.Fatalf("unexpected paths: %+v", p)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("Locate created missing dir: %v", err)
+	}
+
+	existing := filepath.Join(base, "existing-home")
+	if err := os.Mkdir(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvHome, existing)
+	if _, err := Locate(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Fatalf("Locate changed dir mode to %o, want 0755", fi.Mode().Perm())
+	}
+}

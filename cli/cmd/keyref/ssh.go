@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
@@ -184,15 +185,28 @@ func cmdSSH(args []string) int {
 		return fatalf(2, "%s", usage)
 	}
 	ref := rest[0]
-	p := mustPaths()
-	spec, err := resolveSource(p, *sourceName)
+	var p config.Paths
+	if *dryRun {
+		p, err = config.Locate()
+	} else {
+		p, err = config.Resolve()
+	}
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
+	spec, err := source.Resolve(p, *sourceName)
 	if err != nil {
 		return fatalf(2, "%v", err)
 	}
 	if spec.Kind != source.KindLocal {
 		return fatalf(2, "SSH credentials are supported on local vaults")
 	}
-	vault, err := openLocal(p, spec)
+	var vault *local.Store
+	if *dryRun {
+		vault, err = openLocalReadOnly(p, spec)
+	} else {
+		vault, err = openLocal(p, spec)
+	}
 	if err != nil {
 		return localOpenError(err)
 	}

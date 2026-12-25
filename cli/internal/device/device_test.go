@@ -125,3 +125,41 @@ func TestDeleteRemovesKeys(t *testing.T) {
 		t.Fatalf("delete of empty store failed: %v", err)
 	}
 }
+
+func TestLoadDoesNotCreateIdentity(t *testing.T) {
+	base := t.TempDir()
+	ringDir := filepath.Join(base, "missing-ring")
+	ro, err := keyring.OpenDirStoreReadOnly(ringDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(ro); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Load on empty keyring = %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(ringDir); !os.IsNotExist(err) {
+		t.Fatalf("Load created keyring directory: %v", err)
+	}
+
+	// Partial identity must fail closed instead of returning ErrNotFound.
+	rw := tempStore(t)
+	if err := rw.Set(Service, UserHPKE, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(rw); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("Load on partial identity = %v, want explicit error", err)
+	}
+
+	// Existing identity loads cleanly.
+	full := tempStore(t)
+	created, err := LoadOrCreate(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(created.SignPublic, loaded.SignPublic) || !bytes.Equal(created.HPKEPublic, loaded.HPKEPublic) {
+		t.Fatal("Load returned a different identity")
+	}
+}

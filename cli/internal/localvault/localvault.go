@@ -161,6 +161,12 @@ func Open(spec source.Spec, key []byte) (*local.Store, error) {
 	return local.Open(spec.Path, key)
 }
 
+// OpenReadOnly opens an existing local vault strictly read-only without
+// migrating schema or metadata.
+func OpenReadOnly(spec source.Spec, key []byte) (*local.Store, error) {
+	return local.OpenReadOnly(spec.Path, key)
+}
+
 func decode(encoded string) ([]byte, error) {
 	if len(encoded) != base64.StdEncoding.EncodedLen(32) {
 		return nil, ErrKey

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/config"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
 	"golang.org/x/term"
@@ -34,28 +32,39 @@ type doctorReport struct {
 	Schema               string `json:"schema"`
 }
 
-// readOnlyPaths deliberately avoids config.Resolve, which creates and chmods directories.
-func readOnlyPaths() (config.Paths, error) {
-	dir := os.Getenv(config.EnvHome)
-	if dir == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return config.Paths{}, err
-		}
-		dir = filepath.Join(base, "keyref")
-	}
-	return config.Paths{Dir: dir, CacheFile: filepath.Join(dir, "cache.sqlite"), ServerFile: filepath.Join(dir, "server.conf")}, nil
-}
-
 func readOnlyDB(path string) (*sql.DB, error) {
-	if _, err := os.Stat(path + "-wal"); err == nil {
-		return nil, errors.New("active WAL requires a live database check")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	info, err := os.Lstat(path)
+	if err != nil {
 		return nil, err
 	}
-	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("database path is not a regular file")
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return nil, errors.New("active WAL requires a live database check")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var hdr [20]byte
+	n, _ := f.Read(hdr[:])
+	f.Close()
+	if n == len(hdr) && string(hdr[:16]) == "SQLite format 3\x00" && (hdr[18] == 2 || hdr[19] == 2) {
+		return nil, errors.New("WAL-mode database cannot be opened safely read-only")
+	}
+	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_busy_timeout=5000"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("PRAGMA query_only = ON"); err != nil {
+		db.Close()
 		return nil, err
 	}
 	if err = db.Ping(); err != nil {
@@ -63,48 +72,6 @@ func readOnlyDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
-}
-
-func doctorSource(p config.Paths, override string) (source.Spec, string, error) {
-	reason := "built-in local default"
-	selected := strings.TrimSpace(override)
-	if selected != "" {
-		reason = "--vault"
-	} else if selected = strings.TrimSpace(os.Getenv(source.EnvSource)); selected != "" {
-		reason = source.EnvSource
-	} else {
-		raw, err := os.ReadFile(source.Path(p))
-		if err == nil {
-			var doc struct {
-				Default string `json:"default"`
-			}
-			if json.Unmarshal(raw, &doc) == nil && doc.Default != "" {
-				reason = "sources.json"
-			}
-		} else if errors.Is(err, os.ErrNotExist) {
-			if _, err := os.Stat(p.CacheFile); err == nil {
-				db, err := readOnlyDB(p.CacheFile)
-				if err != nil {
-					return source.Spec{}, "", err
-				}
-				var n int
-				err = db.QueryRow("SELECT length(v) FROM kv WHERE k = 'vault_id'").Scan(&n)
-				db.Close()
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return source.Spec{}, "", err
-				}
-				if n > 0 {
-					selected, reason = source.SyncName, "legacy paired vault migration"
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return source.Spec{}, "", err
-			}
-		} else {
-			return source.Spec{}, "", err
-		}
-	}
-	spec, err := source.Resolve(p, selected)
-	return spec, reason, err
 }
 
 func doctorMode(path string, mode os.FileMode, dir bool) string {
@@ -166,71 +133,58 @@ func doctorKey(id string) (*bool, string) {
 	if value, ok := os.LookupEnv("KEYREF_LOCAL_MASTER"); ok {
 		key, err := base64.StdEncoding.Strict().DecodeString(value)
 		available = err == nil && len(key) == 32
-		for i := range key {
-			key[i] = 0
-		}
+		clear(key)
 		return &available, "KEYREF_LOCAL_MASTER"
 	}
 	if id == "" {
 		return nil, "unknown (store metadata unavailable)"
 	}
-	var encoded string
-	var err error
-	if dir := os.Getenv("KEYREF_KEYRING_DIR"); dir != "" {
-		digest := sha256.Sum256([]byte("keyref\x00local-master-" + id))
-		var data []byte
-		data, err = os.ReadFile(filepath.Join(dir, hex.EncodeToString(digest[:])))
-		encoded = string(data)
-		for i := range data {
-			data[i] = 0
-		}
-	} else {
-		encoded, err = (keyring.OSKeyring{}).Get("keyref", "local-master-"+id)
+	keySource := "keyring"
+	if os.Getenv("KEYREF_KEYRING_DIR") != "" {
+		keySource = "KEYREF_KEYRING_DIR"
 	}
+	ks, err := secretStoreReadOnlyOrError()
+	if err != nil {
+		return &available, keySource
+	}
+	encoded, err := ks.Get("keyref", "local-master-"+id)
 	if err == nil {
 		key, e := base64.StdEncoding.Strict().DecodeString(encoded)
 		available = e == nil && len(key) == 32
-		for i := range key {
-			key[i] = 0
-		}
+		clear(key)
 	}
-	return &available, "keyring"
+	return &available, keySource
 }
 
 func doctorRemoteKey(p config.Paths) (*bool, string) {
 	available := false
 	keySource := "keyring"
-	dir := os.Getenv("KEYREF_KEYRING_DIR")
-	if dir != "" {
+	if os.Getenv("KEYREF_KEYRING_DIR") != "" {
 		keySource = "KEYREF_KEYRING_DIR"
 	}
 	c, err := newRemoteClient(p)
 	if err != nil {
 		return &available, keySource
 	}
-	if dir == "" {
-		available = c.loadSession(p, keyring.OSKeyring{}) == nil
-		clear(c.session.VaultKey)
+	ks, err := secretStoreReadOnlyOrError()
+	if err != nil {
 		return &available, keySource
 	}
-	digest := sha256.Sum256([]byte(remoteKeyringService + "\x00" + c.keyringSlot(p)))
-	raw, err := os.ReadFile(filepath.Join(dir, hex.EncodeToString(digest[:])))
-	defer clear(raw)
-	if err == nil {
-		session, err := decodeRemoteSession(raw)
-		clear(session.VaultKey)
-		available = err == nil
+	if c.loadSession(p, ks) == nil {
+		clear(c.session.VaultKey)
+		available = true
 	}
 	return &available, keySource
 }
 
 func inspectDoctor(p config.Paths, override string) (doctorReport, error) {
 	var report doctorReport
-	spec, reason, err := doctorSource(p, override)
+	sel, err := source.ResolveSelection(p, override)
 	if err != nil {
 		return report, err
 	}
-	report.Source, report.SourceReason = spec.Name, reason
+	spec := sel.Spec
+	report.Source, report.SourceReason = spec.Name, string(sel.Reason)
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err == nil {
 		report.TTYAvailable = term.IsTerminal(int(tty.Fd()))
@@ -285,7 +239,7 @@ func cmdDoctor(args []string) int {
 	if len(rest) != 0 {
 		return fatalf(2, "usage: keyref doctor [--vault NAME] [--json]")
 	}
-	p, err := readOnlyPaths()
+	p, err := config.Locate()
 	if err != nil {
 		return fatalf(1, "cannot resolve data directory")
 	}

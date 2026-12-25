@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -206,13 +205,20 @@ func cmdRemote(args []string) int {
 		if len(args) != 0 {
 			return fatalf(2, "usage: keyref remote status")
 		}
-		p, err := readOnlyPaths()
+		p, err := config.Locate()
 		if err != nil {
 			return fatalf(1, "could not resolve keyref configuration")
 		}
 		return statusSource(p, source.Spec{Name: source.RemoteName, Kind: source.KindRemote})
 	}
-	p, err := config.Resolve()
+	readOnly := cmd == "list" || cmd == "get"
+	var p config.Paths
+	var err error
+	if readOnly {
+		p, err = config.Locate()
+	} else {
+		p, err = config.Resolve()
+	}
 	if err != nil {
 		return fatalf(1, "could not resolve keyref configuration")
 	}
@@ -222,7 +228,15 @@ func cmdRemote(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	ks := secretStore()
+	var ks keyring.SecretStore
+	if readOnly {
+		ks, err = secretStoreReadOnlyOrError()
+	} else {
+		ks, err = secretStoreOrError()
+	}
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
 	slot := c.keyringSlot(p)
 	if err := c.loadSession(p, ks); err != nil {
 		return remoteSessionError(err)
@@ -391,18 +405,12 @@ func statusRemote(p config.Paths) int {
 		return 1
 	}
 	fmt.Printf("origin: %s\n", origin)
-	if dir := os.Getenv("KEYREF_KEYRING_DIR"); dir != "" {
-		// Like doctorRemoteKey, read the entry directly to avoid creating or chmodding the directory.
-		digest := sha256.Sum256([]byte(remoteKeyringService + "\x00" + c.keyringSlot(p)))
-		var raw []byte
-		raw, err = os.ReadFile(filepath.Join(dir, hex.EncodeToString(digest[:])))
-		defer clear(raw)
-		if err == nil {
-			c.session, err = decodeRemoteSession(raw)
-		}
-	} else {
-		err = c.loadSession(p, keyring.OSKeyring{})
+	ks, ksErr := secretStoreReadOnlyOrError()
+	if ksErr != nil {
+		fmt.Println("session: not signed in (run keyref remote login)")
+		return 0
 	}
+	err = c.loadSession(p, ks)
 	if err != nil {
 		fmt.Println("session: not signed in (run keyref remote login)")
 		return 0
@@ -592,7 +600,7 @@ func runRemoteGet(p config.Paths, ref, format string, reveal bool) int {
 	if !local.ValidRef(ref) {
 		return fatalf(2, "invalid remote ref")
 	}
-	c, err := loadRemoteSource(p)
+	c, err := loadRemoteSourceReadOnly(p)
 	if err != nil {
 		return remoteSessionError(err)
 	}
@@ -675,7 +683,13 @@ func runRemoteExec(p config.Paths, opts execOptions) int {
 	if opts.LoginRef != "" || len(opts.Replies) > 0 {
 		return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "--stdin-login and --reply are unsupported by the remote source")
 	}
-	c, err := loadRemoteSource(p)
+	var c *remoteClient
+	var err error
+	if opts.DryRun {
+		c, err = loadRemoteSourceReadOnly(p)
+	} else {
+		c, err = loadRemoteSource(p)
+	}
 	if err != nil {
 		return remoteSessionErrorTo(opts.Stderr, err)
 	}

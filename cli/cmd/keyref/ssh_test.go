@@ -59,7 +59,7 @@ func sshTestInvoke(t *testing.T, input []byte, want int, args ...string) (string
 func sshTestVault(t *testing.T) {
 	t.Helper()
 	mcpTestEnv(t)
-	t.Setenv("KEYREF_SOURCE", "")
+	t.Setenv("KEYREF_VAULT", "")
 	t.Setenv("KEYREF_LOCAL_MASTER", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	mcpInitLocal(t)
 }

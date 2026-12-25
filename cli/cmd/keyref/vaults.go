@@ -49,7 +49,7 @@ func activeDiskSources(p config.Paths, includeSync bool) ([]source.Spec, error) 
 }
 
 func pairedSourceExists(p config.Paths) (bool, error) {
-	st, err := existingStore(p)
+	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
 		return false, nil
 	}
@@ -76,11 +76,26 @@ func loadRemoteSource(p config.Paths) (*remoteClient, error) {
 	return c, nil
 }
 
+func loadRemoteSourceReadOnly(p config.Paths) (*remoteClient, error) {
+	c, err := newRemoteClient(p)
+	if err != nil {
+		return nil, err
+	}
+	ks, err := secretStoreReadOnlyOrError()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.loadSession(p, ks); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func activeRemote(p config.Paths) (*remoteClient, error) {
 	if config.Origin(p) == config.DefaultOrigin {
 		return nil, nil
 	}
-	c, err := loadRemoteSource(p)
+	c, err := loadRemoteSourceReadOnly(p)
 	if err != nil {
 		return nil, fmt.Errorf("source %q: %w", source.RemoteName, err)
 	}
@@ -88,11 +103,12 @@ func activeRemote(p config.Paths) (*remoteClient, error) {
 }
 
 func writableSource(p config.Paths, override string) (source.Spec, *remoteClient, error) {
-	spec, selected, err := source.SelectedForDiscovery(p, override)
+	sel, err := source.ResolveSelection(p, override)
 	if err != nil {
 		return source.Spec{}, nil, err
 	}
-	if selected {
+	if sel.Explicit || sel.SavedDefault {
+		spec := sel.Spec
 		if err := spec.CheckOperation("set"); err != nil {
 			return source.Spec{}, nil, err
 		}
@@ -122,8 +138,7 @@ func writableSource(p config.Paths, override string) (source.Spec, *remoteClient
 	}
 	switch len(specs) {
 	case 0:
-		spec, err := resolveSource(p, "")
-		return spec, nil, err
+		return sel.Spec, nil, nil
 	case 1:
 		return specs[0], nil, nil
 	default:
@@ -140,10 +155,12 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 	var c *remoteClient
 	var err error
 	var remoteWarning string
-	spec, selected, err := source.SelectedForDiscovery(p, override)
+	sel, err := source.ResolveSelection(p, override)
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
+	spec := sel.Spec
+	selected := sel.Explicit || sel.SavedDefault
 	if !selected {
 		specs, err = activeDiskSources(p, true)
 		if err == nil {
@@ -161,7 +178,7 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 			return fatalf(1, "%v", err)
 		}
 		if spec.Kind == source.KindRemote {
-			c, err = loadRemoteSource(p)
+			c, err = loadRemoteSourceReadOnly(p)
 			if err != nil {
 				return remoteSessionError(err)
 			}

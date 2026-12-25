@@ -12,6 +12,8 @@ import (
 
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
+	"github.com/lidessen/keyref/cli/internal/device"
+	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/pair"
 	"github.com/lidessen/keyref/cli/internal/session"
 	"github.com/lidessen/keyref/cli/internal/source"
@@ -70,7 +72,7 @@ func mcpSession(t *testing.T, name string) *mcpServer {
 	if err != nil {
 		t.Fatalf("resolve config: %v", err)
 	}
-	spec, err := resolveSource(p, name)
+	spec, err := source.Resolve(p, name)
 	if err != nil {
 		t.Fatalf("resolve source %q: %v", name, err)
 	}
@@ -88,7 +90,7 @@ func mcpInitLocal(t *testing.T) source.Spec {
 	if err != nil {
 		t.Fatalf("resolve config: %v", err)
 	}
-	spec, err := resolveSource(p, "")
+	spec, err := source.Resolve(p, "")
 	if err != nil {
 		t.Fatalf("resolve source: %v", err)
 	}
@@ -231,7 +233,15 @@ func TestMCPToolListUnpaired(t *testing.T) {
 
 func TestMCPToolGetUnknownRef(t *testing.T) {
 	mcpPairedEnv(t)
+	ks, err := keyring.NewDirStore(os.Getenv("KEYREF_KEYRING_DIR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := device.LoadOrCreate(ks); err != nil {
+		t.Fatal(err)
+	}
 	srv := mcpSession(t, source.SyncName)
+	defer srv.close()
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get","arguments":{"ref":"nope"}}}`)
 	text := mcpText(t, resp)
 	if !strings.Contains(text, "exit_code: 11") {

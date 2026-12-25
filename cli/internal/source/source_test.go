@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
 )
 
@@ -37,7 +38,7 @@ func TestFlagBeatsEnvBeatsConfiguredDefault(t *testing.T) {
 	if err != nil || spec.Name != SyncName {
 		t.Fatalf("configured default = %+v, %v", spec, err)
 	}
-	t.Setenv(EnvSource, LocalName)
+	t.Setenv(EnvVault, LocalName)
 	if spec, _ = Resolve(p, ""); spec.Name != LocalName {
 		t.Fatalf("environment should win over the configured default, got %+v", spec)
 	}
@@ -46,36 +47,52 @@ func TestFlagBeatsEnvBeatsConfiguredDefault(t *testing.T) {
 	}
 }
 
-// A data directory that already holds a paired vault keeps its old
-// behaviour: the commands used to mean the paired vault and nothing else.
-func TestEnsureMigratesAPairedVaultToSync(t *testing.T) {
+// A data directory that already holds a paired vault infers sync as its
+// default without writing sources.json.
+func TestResolveInfersAPairedVaultAsSync(t *testing.T) {
 	p := testPaths(t)
-	if err := Ensure(p, true); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(p)
+	st, err := cache.Open(p.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Default != SyncName {
-		t.Fatalf("migrated default = %q, want sync", cfg.Default)
-	}
-	// A later run must not flip it back.
-	if err := Ensure(p, false); err != nil {
+	if err := st.SetKV("vault_id", []byte("vault-1")); err != nil {
+		st.Close()
 		t.Fatal(err)
 	}
-	if cfg, _ = Load(p); cfg.Default != SyncName {
-		t.Fatalf("Ensure overwrote an existing configuration: %q", cfg.Default)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sel, err := ResolveSelection(p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Spec.Name != SyncName || sel.Reason != ReasonLegacyPaired || sel.SavedDefault || sel.Explicit {
+		t.Fatalf("legacy selection = %+v, want inferred sync", sel)
+	}
+	if _, err := os.Stat(Path(p)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ResolveSelection created sources.json: %v", err)
+	}
+	// An explicitly saved default overrides legacy inference.
+	if err := SetDefault(p, LocalName); err != nil {
+		t.Fatal(err)
+	}
+	sel, err = ResolveSelection(p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Spec.Name != LocalName || sel.Reason != ReasonConfigured || !sel.SavedDefault {
+		t.Fatalf("configured selection = %+v, want saved local", sel)
 	}
 }
 
 func TestFreshDirectoryDefaultsToLocal(t *testing.T) {
 	p := testPaths(t)
-	if err := Ensure(p, false); err != nil {
-		t.Fatal(err)
+	sel, err := ResolveSelection(p, "")
+	if err != nil || sel.Spec.Name != LocalName || sel.Reason != ReasonBuiltinLocal || sel.SavedDefault || sel.Explicit {
+		t.Fatalf("fresh default = %+v, %v", sel, err)
 	}
-	if cfg, err := Load(p); err != nil || cfg.Default != LocalName {
-		t.Fatalf("fresh default = %+v, %v", cfg, err)
+	if _, err := os.Stat(Path(p)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ResolveSelection created sources.json: %v", err)
 	}
 }
 
@@ -213,5 +230,78 @@ func TestSpecsAreSortedAndIncludeBuiltins(t *testing.T) {
 	}
 	if specs[0].Name != LocalName || specs[1].Name != RemoteName || specs[2].Name != SyncName || specs[3].Name != "work" {
 		t.Fatalf("order = %+v", specs)
+	}
+}
+
+func TestUnifiedPriorityAndIgnoresLegacyEnv(t *testing.T) {
+	p := testPaths(t)
+	if _, err := Add(p, "work", ""); err != nil {
+		t.Fatal(err)
+	}
+	// KEYREF_SOURCE must be completely ignored.
+	t.Setenv("KEYREF_SOURCE", "work")
+	t.Setenv(EnvVault, "")
+	sel, err := ResolveSelection(p, "")
+	if err != nil || sel.Spec.Name != LocalName || sel.Reason != ReasonBuiltinLocal {
+		t.Fatalf("KEYREF_SOURCE affected resolution: %+v, %v", sel, err)
+	}
+
+	// Legacy paired cache wins over built-in local without writing sources.json.
+	st, err := cache.Open(p.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetKV("vault_id", []byte("legacy-vault")); err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(Path(p)); err != nil {
+		t.Fatal(err)
+	}
+	sel, err = ResolveSelection(p, "")
+	if err != nil || sel.Spec.Name != SyncName || sel.Reason != ReasonLegacyPaired {
+		t.Fatalf("legacy paired resolution = %+v, %v", sel, err)
+	}
+
+	// Saved default in sources.json beats legacy paired cache.
+	if _, err := Add(p, "work", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDefault(p, "work"); err != nil {
+		t.Fatal(err)
+	}
+	sel, err = ResolveSelection(p, "")
+	if err != nil || sel.Spec.Name != "work" || sel.Reason != ReasonConfigured || !sel.SavedDefault {
+		t.Fatalf("saved default resolution = %+v, %v", sel, err)
+	}
+
+	// KEYREF_VAULT beats saved default.
+	t.Setenv(EnvVault, LocalName)
+	sel, err = ResolveSelection(p, "")
+	if err != nil || sel.Spec.Name != LocalName || sel.Reason != ReasonEnv || !sel.Explicit {
+		t.Fatalf("KEYREF_VAULT resolution = %+v, %v", sel, err)
+	}
+
+	// --vault beats KEYREF_VAULT.
+	sel, err = ResolveSelection(p, RemoteName)
+	if err != nil || sel.Spec.Name != RemoteName || sel.Reason != ReasonFlag || !sel.Explicit {
+		t.Fatalf("--vault resolution = %+v, %v", sel, err)
+	}
+}
+
+func TestCorruptCacheNeverFallsBackToLocal(t *testing.T) {
+	p := testPaths(t)
+	cachePath := filepath.Join(p.Dir, cache.CacheFileName)
+	if err := os.WriteFile(cachePath, []byte("corrupt-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveSelection(p, ""); err == nil {
+		t.Fatal("ResolveSelection fell back to local on corrupt cache")
+	}
+	if _, err := os.Stat(Path(p)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sources.json was created on corrupt cache: %v", err)
 	}
 }
