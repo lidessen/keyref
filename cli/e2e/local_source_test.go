@@ -91,7 +91,7 @@ func TestLocalSourceLifecycle(t *testing.T) {
 	home, _, env := localHome(t)
 
 	// The source list names both sources, with the local one active.
-	list := localRun(t, env, "", "source", "list")
+	list := localRun(t, env, "", "vault", "list")
 	if list.code != 0 {
 		t.Fatalf("source list exit %d: %s", list.code, list.stderr)
 	}
@@ -408,7 +408,7 @@ func TestLocalSourceSelection(t *testing.T) {
 	}
 	other := filepath.Join(workDir, "work.db")
 
-	add := localRun(t, env, "", "source", "add", "work", "--path", other)
+	add := localRun(t, env, "", "vault", "add", "work", "--path", other)
 	if add.code != 0 {
 		t.Fatalf("source add exit %d: %s", add.code, add.stderr)
 	}
@@ -447,7 +447,7 @@ func TestLocalSourceSelection(t *testing.T) {
 		t.Fatalf("get with KEYREF_VAULT = %q (exit %d): %s", byEnv.stdout, byEnv.code, byEnv.stderr)
 	}
 	// And so does the configured default.
-	if run := localRun(t, env, "", "source", "default", "work"); run.code != 0 {
+	if run := localRun(t, env, "", "vault", "default", "work"); run.code != 0 {
 		t.Fatalf("source default exit %d: %s", run.code, run.stderr)
 	}
 	byDefault := localRevealRun(t, env, "get", "my-ref", "--reveal")
@@ -456,7 +456,7 @@ func TestLocalSourceSelection(t *testing.T) {
 	}
 	// Removing the source drops it from the configuration; the vault
 	// file itself stays.
-	if run := localRun(t, env, "", "source", "remove", "work"); run.code != 0 {
+	if run := localRun(t, env, "", "vault", "remove", "work"); run.code != 0 {
 		t.Fatalf("source remove exit %d: %s", run.code, run.stderr)
 	}
 	if _, err := os.Stat(other); err != nil {
@@ -718,7 +718,7 @@ func TestConcurrentSourceAddsDoNotLoseUpdates(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cmd := exec.Command(cliBin, "source", "add", name,
+			cmd := exec.Command(cliBin, "vault", "add", name,
 				"--path", filepath.Join(dir, name+".db"))
 			cmd.Env = env
 			var out bytes.Buffer
@@ -735,7 +735,7 @@ func TestConcurrentSourceAddsDoNotLoseUpdates(t *testing.T) {
 		t.Fatalf("concurrent source add failed: %v", failures)
 	}
 
-	list := localRun(t, env, "", "source", "list")
+	list := localRun(t, env, "", "vault", "list")
 	if list.code != 0 {
 		t.Fatalf("source list exit %d: %s", list.code, list.stderr)
 	}

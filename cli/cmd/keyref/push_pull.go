@@ -20,6 +20,24 @@ import (
 	"github.com/lidessen/keyref/proto/remote"
 )
 
+// transferLocalVault resolves the local side of a push/pull. Without an
+// explicit --from/--to it follows the same effective-vault chain as other
+// commands: KEYREF_VAULT, the saved default, legacy paired inference, then
+// the built-in local vault.
+func transferLocalVault(p config.Paths, flagName, name string, explicit bool) (source.Spec, error) {
+	if !explicit {
+		name = ""
+	}
+	spec, err := source.Resolve(p, name)
+	if err != nil {
+		return source.Spec{}, err
+	}
+	if spec.Kind != source.KindLocal {
+		return source.Spec{}, fmt.Errorf("--%s source %q must be a local vault", flagName, spec.Name)
+	}
+	return spec, nil
+}
+
 func cmdTransfer(command string, args []string) int {
 	push := command == "push"
 	sourceFlag := "to"
@@ -28,7 +46,7 @@ func cmdTransfer(command string, args []string) int {
 	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	all := fs.Bool("all", false, "select all entries in the source vault")
-	name := fs.String(sourceFlag, "local", "name of the local vault")
+	name := fs.String(sourceFlag, "", "name of the local vault (default: the effective vault)")
 	overwrite := fs.Bool("overwrite", false, "replace existing destination entries")
 	dryRun := fs.Bool("dry-run", false, "show the plan using metadata only")
 	jsonOut := fs.Bool("json", false, "output compact JSON")
@@ -60,7 +78,13 @@ func cmdTransfer(command string, args []string) int {
 			return usageError(command, "invalid ref %q", ref)
 		}
 	}
-	if strings.TrimSpace(*name) == "" {
+	var explicitName bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == sourceFlag {
+			explicitName = true
+		}
+	})
+	if explicitName && strings.TrimSpace(*name) == "" {
 		return usageError(command, "--%s requires a local source name", sourceFlag)
 	}
 
@@ -73,12 +97,9 @@ func cmdTransfer(command string, args []string) int {
 	} else {
 		p = mustPaths()
 	}
-	spec, err := source.Resolve(p, *name)
+	spec, err := transferLocalVault(p, sourceFlag, *name, explicitName)
 	if err != nil {
 		return usageError(command, "%v", err)
-	}
-	if spec.Kind != source.KindLocal {
-		return usageError(command, "--%s source %q must be a local vault", sourceFlag, spec.Name)
 	}
 	var c *remoteClient
 	if *dryRun {

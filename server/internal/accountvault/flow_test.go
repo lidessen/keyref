@@ -190,7 +190,7 @@ func TestRemoteCLIFlow(t *testing.T) {
 	}
 	run := func(home, stdin string, args ...string) (string, int) {
 		t.Helper()
-		cmd := exec.Command(binary, append([]string{"remote"}, args...)...)
+		cmd := exec.Command(binary, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		cmd.Env = env(home)
 		cmd.Stdin = strings.NewReader(stdin)
@@ -215,17 +215,17 @@ func TestRemoteCLIFlow(t *testing.T) {
 		}
 		return out
 	}
-	ok("device-a", "", "login")
+	ok("device-a", "", "remote", "login")
 	command, err := exec.LookPath("true")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok("device-a", value+"\n", "set", "fixture")
-	ok("device-b", "", "login")
-	if out := ok("device-b", "", "get", "fixture"); !strings.Contains(out, "fixture") {
+	ok("device-a", value+"\n", "set", "fixture", "--vault", "remote")
+	ok("device-b", "", "remote", "login")
+	if out := ok("device-b", "", "get", "fixture", "--vault", "remote"); !strings.Contains(out, "fixture") {
 		t.Fatal("second device did not find the first device's entry")
 	}
-	if out, code := run("device-b", "yes\n", "exec", "--env", "REMOTE_FIXTURE=fixture", "--", command); code != 10 || !strings.Contains(out, "controlling terminal") {
+	if out, code := run("device-b", "yes\n", "exec", "--vault", "remote", "--env", "REMOTE_FIXTURE=fixture", "--", command); code != 10 || !strings.Contains(out, "controlling terminal") {
 		t.Fatal("remote exec accepted piped confirmation")
 	}
 	t.Run("terminal confirmation", func(t *testing.T) {
@@ -238,9 +238,9 @@ func TestRemoteCLIFlow(t *testing.T) {
 			t.Skip("awk is required to check the injected environment")
 		}
 		const checkEnv = `BEGIN { if (length(ENVIRON["REMOTE_FIXTURE"]) > 0) { print "injected"; print ENVIRON["REMOTE_FIXTURE"] } else { exit 1 } }`
-		args := []string{"-q", "/dev/null", binary, "remote", "exec", "--env", "REMOTE_FIXTURE=fixture", "--", awk, checkEnv}
+		args := []string{"-q", "/dev/null", binary, "exec", "--vault", "remote", "--env", "REMOTE_FIXTURE=fixture", "--", awk, checkEnv}
 		if runtime.GOOS == "linux" {
-			args = []string{"-q", "-e", "-c", `exec "$KEYREF_TEST_BIN" remote exec --env REMOTE_FIXTURE=fixture -- "$KEYREF_TEST_AWK" "$KEYREF_TEST_PROGRAM"`, "/dev/null"}
+			args = []string{"-q", "-e", "-c", `exec "$KEYREF_TEST_BIN" exec --vault remote --env REMOTE_FIXTURE=fixture -- "$KEYREF_TEST_AWK" "$KEYREF_TEST_PROGRAM"`, "/dev/null"}
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -297,12 +297,12 @@ func TestRemoteCLIFlow(t *testing.T) {
 	if foreign.StatusCode != http.StatusNotFound {
 		t.Fatal("another GitHub account could access the entry")
 	}
-	ok("device-b", "", "delete", "fixture")
-	if out := ok("device-a", "", "list"); out != "" {
+	ok("device-b", "", "delete", "fixture", "--vault", "remote")
+	if out := ok("device-a", "", "list", "--vault", "remote"); strings.Contains(out, "fixture") {
 		t.Fatal("deletion did not synchronize")
 	}
-	ok("device-b", "", "logout")
-	if _, code := run("device-b", "", "list"); code != 12 {
+	ok("device-b", "", "remote", "logout")
+	if _, code := run("device-b", "", "list", "--vault", "remote"); code != 12 {
 		t.Fatalf("logout did not lock the CLI: %d", code)
 	}
 	var count int

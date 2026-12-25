@@ -1197,11 +1197,11 @@ openai-prod  OpenAI production   api_key  sk-****abcd
 wifi-home    Home Wi-Fi          password ***
 ```
 
-`keyref list --format json` 的每个对象只有 `ref`、`name`、`description`、`type`、`masked`、`sensitivity`、`injectable`。`masked` 来自 meta，这条命令不解密 secret。没有 `value` 字段。测试夹具要断言 stdout 和 stderr 都不包含夹具明文及其 base64 / hex。
+`keyref list --json` 的每个对象只有 `ref`、`name`、`description`、`type`、`masked`、`sensitivity`、`injectable`。`masked` 来自 meta，这条命令不解密 secret。没有 `value` 字段。测试夹具要断言 stdout 和 stderr 都不包含夹具明文及其 base64 / hex。
 
 `keyref get openai-prod` 打印同一组字段。未知 `ref` 退出 `11`，输出里看不出这个保险库里还有哪些别的 `ref`（避免把「猜 ref」变成枚举；不过 `list` 本身会列出已授予的全部 `ref`，所以这只影响没有 view 授权的条目）。
 
-命令一览（§17 的统一命令面）：`pair`（`--kind cli|decider`）、`session`、`sync`、`status`、`lock`、`unlock`、`server [set <origin>]`、`source`；数据命令 `list`（两个 source 都支持；本地库的 ref 单向存储，能列出是因为每行带加密 meta）、`get [--format json] [--reveal]`、`exec`、`mcp`；本地库的 `init`、`set`、`delete`（同为这一套命令面，`--vault` 选库）。配对库对 CLI 只读：创建、修改、删除、轮换都在 iOS 上。`--reveal` 只对本地 source 存在（§17.4），配对库拒绝它。**没有 `sms` 子命令**：`sms:<message_id>` 是 `exec` 注入位置里的引用（§14.5），短信正文只在 iOS 收件箱和审批单上出现。`status` 额外报告每条 `use` 授予的剩余有效期，7 天内到期的在 stderr 警告（§8.4）。（`decider run` 是决策器部署的入口，见 §14.8。）
+命令一览（§17 的统一命令面）：`pair`（`--kind cli|decider`）、`session`、`sync`、`status`、`lock`、`unlock`、`server [set <origin>]`、`vault`；数据命令 `list`（两个 source 都支持；本地库的 ref 单向存储，能列出是因为每行带加密 meta）、`get [--json] [--reveal]`、`exec`、`mcp`；本地库的 `init`、`set`、`delete`（同为这一套命令面，`--vault` 选库）。配对库对 CLI 只读：创建、修改、删除、轮换都在 iOS 上。`--reveal` 只对本地 source 存在（§17.4），配对库拒绝它。**没有 `sms` 子命令**：`sms:<message_id>` 是 `exec` 注入位置里的引用（§14.5），短信正文只在 iOS 收件箱和审批单上出现。`status` 额外报告每条 `use` 授予的剩余有效期，7 天内到期的在 stderr 警告（§8.4）。（`decider run` 是决策器部署的入口，见 §14.8。）
 
 `keyref server` 打印当前 origin。`keyref server set https://keys.example.com` 修改它，配置写在 `0700` 目录里。环境变量 `KEYREF_SERVER` 可以覆盖配置，方便 agent 的安装脚本指向自托管。未设置时使用编译进去的官方托管地址。`pair` 打出来的二维码必须带上当时的 origin。
 
@@ -1448,9 +1448,9 @@ v0.9 落地之后，这句话只在名义上成立：`list` 只有 sync 有，`m
 
 `--vault NAME` > `KEYREF_SOURCE` > 配置的默认（`<data dir>/sources.json`）> `local`。
 
-`keyref source list|default|add|remove` 管理这套配置：`add` 注册另一个本地库（`--path` 必须是绝对路径），`remove` 只删配置、不删文件，也不删密钥环条目。
+`keyref vault list|default|add|remove` 管理这套配置：`add` 注册另一个本地库（`--path` 必须是绝对路径），`remove` 只删配置、不删文件，也不删密钥环条目。
 
-升级兼容：已经配对过的数据目录在没有 `sources.json` 时，第一次运行把默认 source 记成 `sync`——升级不能让老用户原本能用的命令落到一个空库上。`keyref pair` 成功也把默认 source 设为 `sync`（配对意味着这台 CLI 由 iOS 库支撑）。`keyref source default local` 切回来。
+升级兼容：已经配对过的数据目录在没有 `sources.json` 时，第一次运行把默认 source 记成 `sync`——升级不能让老用户原本能用的命令落到一个空库上。`keyref pair` 成功也把默认 source 设为 `sync`（配对意味着这台 CLI 由 iOS 库支撑）。`keyref vault default local` 切回来。
 
 `sources.json` 用「写临时文件再 rename」的方式替换，读—改—写的路径串行化；并发的 keyref 命令不能读到半个文件。
 
@@ -1458,7 +1458,7 @@ v0.9 落地之后，这句话只在名义上成立：`list` 只有 sync 有，`m
 
 **主密钥。** 32 随机字节。`keyref init` 生成并写进操作系统密钥环（macOS Keychain、Linux Secret Service）；`KEYREF_LOCAL_MASTER` 覆盖它，值是同一把钥匙的**标准 base64**。环境变量给的钥匙只用不抄，绝不写进密钥环。钥匙丢了库就没了——CLI 不生成、不恢复、不备份它。
 
-密钥环条目绑定到**库本身**，不是 source 名：账户名是 `local-master-<store id>`，`store id` 是库文件里那个随机的 16 字节 id。`init` 的顺序是：生成钥匙 → 创建库文件 → 以该库的 id 写密钥环；密钥环写失败就删掉刚创建的文件。`init` **绝不覆盖**已有的密钥环条目。打开时先从库文件读出 id（它不是秘密），再按 id 取钥匙。这样两个数据目录、或者 `source remove` 之后重新 `add` 的同名 source，都不可能互相冲掉对方的钥匙。
+密钥环条目绑定到**库本身**，不是 source 名：账户名是 `local-master-<store id>`，`store id` 是库文件里那个随机的 16 字节 id。`init` 的顺序是：生成钥匙 → 创建库文件 → 以该库的 id 写密钥环；密钥环写失败就删掉刚创建的文件。`init` **绝不覆盖**已有的密钥环条目。打开时先从库文件读出 id（它不是秘密），再按 id 取钥匙。这样两个数据目录、或者 `vault remove` 之后重新 `add` 的同名 source，都不可能互相冲掉对方的钥匙。
 
 **目录。** 库文件所在目录必须是私有目录（0700），否则拒绝创建或打开。
 
@@ -1503,7 +1503,7 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 **`get --reveal`。** 把原始字节写到 stdout，别的什么都不写。这是 §16「没有 reveal 路径」的唯一例外，只有 local source 接受，并且：
 
-- `--format json` 只输出脱敏元数据。与 `--reveal` 同用时返回用法错误（退出码 `2`）。
+- `--json` 只输出脱敏元数据。与 `--reveal` 同用时返回用法错误（退出码 `2`）。
 - keyref 打开控制终端（`/dev/tty`），在上面打印 ref 并要求输入 `y` 确认；确认与 stdin / stdout 无关，所以 `keyref get tok --reveal | pbcopy` 照常可用。
 - 没有控制终端就拒绝，退出码 `10`。没有跳过确认的 flag，也没有环境变量开关。
 - MCP 没有 reveal。

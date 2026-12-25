@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lidessen/keyref/cli/internal/cache"
@@ -303,5 +304,63 @@ func TestCorruptCacheNeverFallsBackToLocal(t *testing.T) {
 	}
 	if _, err := os.Stat(Path(p)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("sources.json was created on corrupt cache: %v", err)
+	}
+}
+
+func TestCheckOperationCapabilityMatrix(t *testing.T) {
+	local := Spec{Name: LocalName, Kind: KindLocal}
+	sync := Spec{Name: SyncName, Kind: KindSync}
+	remote := Spec{Name: RemoteName, Kind: KindRemote}
+	for _, tc := range []struct {
+		name    string
+		spec    Spec
+		op      string
+		wantErr string
+	}{
+		{"local list", local, "list", ""},
+		{"local reveal", local, "get --reveal", ""},
+		{"local ssh", local, "exec --ssh", ""},
+		{"local stdin-login", local, "exec --stdin-login", ""},
+		{"local reply", local, "exec --reply", ""},
+		{"sync list", sync, "list", ""},
+		{"sync get", sync, "get", ""},
+		{"sync reveal", sync, "get --reveal", "never prints a synced secret"},
+		{"sync set", sync, "set", "read-only"},
+		{"sync delete", sync, "delete", "read-only"},
+		{"sync rename", sync, "rename", "local vaults"},
+		{"sync ssh injection", sync, "exec --ssh", "SSH credentials are supported on local vaults"},
+		{"sync stdin-login", sync, "exec --stdin-login", ""},
+		{"sync reply", sync, "exec --reply", ""},
+		{"sync mcp", sync, "mcp", ""},
+		{"remote list", remote, "list", ""},
+		{"remote get", remote, "get", ""},
+		{"remote set", remote, "set", ""},
+		{"remote delete", remote, "delete", ""},
+		{"remote exec", remote, "exec", ""},
+		{"remote reveal", remote, "get --reveal", "reveal is available only on local vaults"},
+		{"remote stdin-login", remote, "exec --stdin-login", "--stdin-login is not supported for source \"remote\""},
+		{"remote ssh", remote, "exec --ssh", "SSH credentials are supported on local vaults"},
+		{"remote reply", remote, "exec --reply", "--reply is not supported for source \"remote\""},
+		{"remote allow-argv", remote, "exec --allow-argv", "--allow-argv is not supported for source \"remote\""},
+		{"remote env", remote, "exec --env", ""},
+		{"sync allow-argv", sync, "exec --allow-argv", ""},
+		{"remote mcp", remote, "mcp", "mcp is not supported for source \"remote\""},
+		{"remote init", remote, "init", "only supported on local vaults"},
+		{"remote rename", remote, "rename", "only supported on local vaults"},
+		{"remote ssh command", remote, "ssh", "only supported on local vaults"},
+		{"remote import-env", remote, "import-env", "only supported on local vaults"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.spec.CheckOperation(tc.op)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("CheckOperation(%q) = %v, want nil", tc.op, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("CheckOperation(%q) = %v, want error containing %q", tc.op, err, tc.wantErr)
+			}
+		})
 	}
 }

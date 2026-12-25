@@ -87,7 +87,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	}
 
 	run(localSecret, "set", "same-ref", "--description", "account entry")
-	if rows := list(); len(rows) != 1 || rows[0].Vault != "remote" || rows[0].Description != "account entry" {
+	if rows := list("--all"); len(rows) != 1 || rows[0].Vault != "remote" || rows[0].Description != "account entry" {
 		t.Fatalf("unexpected remote-only list: %+v", rows)
 	}
 
@@ -108,8 +108,11 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 		t.Fatalf("ambiguous write: exit %d, %s", ambiguous.code, ambiguous.stderr)
 	}
 	run(localSecret, "set", "same-ref", "--vault", "local")
-	if rows := list(); len(rows) != 2 || rows[0].Vault != "local" || rows[1].Vault != "remote" || rows[0].Ref != rows[1].Ref {
+	if rows := list("--all"); len(rows) != 2 || rows[0].Vault != "local" || rows[1].Vault != "remote" || rows[0].Ref != rows[1].Ref {
 		t.Fatalf("unexpected combined list: %+v", rows)
+	}
+	if rows := list(); len(rows) != 1 || rows[0].Vault != "local" {
+		t.Fatalf("default list must query only the effective vault: %+v", rows)
 	}
 	run(localSecret, "set", "same-ref", "--vault", "remote", "--description", "updated")
 	if rows := list("--vault", "remote", "--type", "secret"); len(rows) != 1 || rows[0].Description != "updated" {
@@ -120,7 +123,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	if !strings.Contains(text, "Description:  updated") || !strings.Contains(text, "Masked:") {
 		t.Fatalf("unexpected remote text metadata: %q", text)
 	}
-	run("", "source", "default", "remote")
+	run("", "vault", "default", "remote")
 	var entry struct {
 		Ref, Vault, Description, Masked, Type string
 		Injectable                            bool
@@ -130,10 +133,6 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 		entry.Vault != "remote" || entry.Type != "secret" || entry.Description != "updated" || entry.Masked == "" || !entry.Injectable {
 		t.Fatalf("unexpected remote JSON metadata: %+v (%v)", entry, err)
 	}
-	if legacy := run("", "remote", "get", "same-ref"); legacy != "same-ref\t"+entry.Masked+"\n" {
-		t.Fatal("legacy remote get did not preserve tab-separated output")
-	}
-
 	marker := filepath.Join(home, "spawned")
 	for _, selection := range [][]string{nil, {"--vault", "remote"}} {
 		args := append([]string{"exec", "--dry-run", "--env", "TOKEN=same-ref"}, selection...)
@@ -145,15 +144,18 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("dry-run marker should be absent: %v", err)
 	}
-	for _, args := range [][]string{
-		{"get", "same-ref", "--reveal", "--vault", "remote"},
-		{"remote", "get", "--reveal", "same-ref"},
-	} {
-		result := localRunNoTTY(t, env, args...)
-		if result.code != exitcode.PolicyRejection || result.stdout != "" || !strings.Contains(result.stderr, "controlling terminal") {
-			t.Fatalf("%v did not refuse reveal without a terminal (exit %d)", args, result.code)
+	// Reveal is local-only: a remote vault rejects it before any
+	// terminal confirmation or value fetch.
+	t.Run("remote reveal rejected", func(t *testing.T) {
+		result := localRunNoTTY(t, env, "get", "same-ref", "--reveal", "--vault", "remote")
+		if result.code != 2 || result.stdout != "" || !strings.Contains(result.stderr, "local vaults") {
+			t.Fatalf("remote reveal without a terminal: exit %d stdout %q stderr %q", result.code, result.stdout, result.stderr)
 		}
-	}
+		withTTY := localRevealRun(t, env, "get", "same-ref", "--reveal", "--vault", "remote")
+		if withTTY.code != 2 || withTTY.stdout != "" || !strings.Contains(withTTY.stderr, "local vaults") {
+			t.Fatalf("remote reveal with a terminal: exit %d stdout %q stderr %q", withTTY.code, withTTY.stdout, withTTY.stderr)
+		}
+	})
 	t.Run("confirmed reveal", func(t *testing.T) {
 		mu.Lock()
 		allowFullItem = true
@@ -163,14 +165,9 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 			allowFullItem = false
 			mu.Unlock()
 		}()
-		for _, args := range [][]string{
-			{"get", "same-ref", "--reveal"},
-			{"remote", "get", "--reveal", "same-ref"},
-		} {
-			result := localRevealRun(t, env, args...)
-			if result.code != 0 || result.stdout != localSecret || result.stderr != "" {
-				t.Fatalf("%v did not return the exact bytes (exit %d)", args, result.code)
-			}
+		result := localRevealRun(t, env, "get", "same-ref", "--reveal", "--vault", "local")
+		if result.code != 0 || result.stdout != localSecret || result.stderr != "" {
+			t.Fatalf("local reveal did not return the exact bytes (exit %d)", result.code)
 		}
 	})
 	if got := run("", "delete", "same-ref", "--vault", "remote"); got != "Deleted remote/same-ref\n" {

@@ -167,10 +167,10 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 	// The session is pinned: moving the configured default elsewhere
 	// while it runs cannot move it to another vault (§17.5).
 	alt := filepath.Join(home, "alt.db")
-	if run := localRun(t, env, "", "source", "add", "alt", "--path", alt); run.code != 0 {
+	if run := localRun(t, env, "", "vault", "add", "alt", "--path", alt); run.code != 0 {
 		t.Fatalf("source add exit %d: %s", run.code, run.stderr)
 	}
-	if run := localRun(t, env, "", "source", "default", "alt"); run.code != 0 {
+	if run := localRun(t, env, "", "vault", "default", "alt"); run.code != 0 {
 		t.Fatalf("source default exit %d: %s", run.code, run.stderr)
 	}
 	text = mcpText(t, m.tool(t, "list", nil))
@@ -221,7 +221,7 @@ func TestCLIMCPMetadataJSONParity(t *testing.T) {
 		}
 		return r.stdout
 	}
-	run("", "source", "add", "work")
+	run("", "vault", "add", "work")
 	run("", "init", "--vault", "work")
 	run(localSecret, "set", "z-token", "--vault", "work", "--expect-command", "consumer")
 	run(localSecret, "set", "a-ssh", "--vault", "work", "--type", "ssh", "--auth", "password", "--host", "example.com")

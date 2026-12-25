@@ -156,8 +156,8 @@ func TestEmptyKeyrefHomeReadOnlyInvariance(t *testing.T) {
 		{"status --vault remote", func() int { return dispatch("status", []string{"--vault", "remote"}) }},
 		{"doctor", func() int { return dispatch("doctor", []string{"--json"}) }},
 		{"doctor --vault remote", func() int { return dispatch("doctor", []string{"--vault", "remote", "--json"}) }},
-		{"source list", func() int { return dispatch("source", []string{"list"}) }},
-		{"source default", func() int { return dispatch("source", []string{"default"}) }},
+		{"vault list", func() int { return dispatch("vault", []string{"list"}) }},
+		{"vault default", func() int { return dispatch("vault", []string{"default"}) }},
 		{"server query", func() int { return dispatch("server", nil) }},
 		{"exec --dry-run", func() int { return dispatch("exec", []string{"--dry-run", "--env", "K=sample", "--", "/bin/true"}) }},
 		{"ssh --dry-run", func() int { return dispatch("ssh", []string{"--dry-run", "prod"}) }},
@@ -402,8 +402,8 @@ func TestUnpairedAndCorruptCacheHandling(t *testing.T) {
 		{"list"},
 		{"get", "sample"},
 		{"status"},
-		{"source", "list"},
-		{"source", "default"},
+		{"vault", "list"},
+		{"vault", "default"},
 	} {
 		code, _, stderr := runCLICapture(t, func() int { return dispatch(tc[0], tc[1:]) })
 		if code == 0 {
@@ -632,4 +632,3 @@ func TestMCPLockToggleAndRepeatedQueries(t *testing.T) {
 		t.Fatalf("unlocked sync list = %q, want []", text)
 	}
 }
-

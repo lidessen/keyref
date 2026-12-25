@@ -118,8 +118,11 @@ func TestPushPull(t *testing.T) {
 
 	to := newClient()
 	check(localRunNoTTY(t, to, "pull", "--all"), 1, "keyref init")
-	check(localRun(t, to, "", "source", "add", "work"), 0)
+	check(localRun(t, to, "", "vault", "add", "work"), 0)
 	check(localRun(t, to, "", "init", "--vault", "work"), 0)
+	check(localRun(t, to, "", "vault", "default", "work"), 0)
+	check(localRunNoTTY(t, to, "pull", "--all", "--dry-run"), 0,
+		"create first", "create second", "create 2, overwrite 0, skip 0")
 	check(localRunNoTTY(t, to, "pull", "--all", "--to", "work", "--dry-run"), 0,
 		"create first", "create second", "create 2, overwrite 0, skip 0")
 	check(localRunNoTTY(t, to, "get", "first", "--vault", "work"), exitcode.UnknownRef)
@@ -152,6 +155,17 @@ func TestPushPull(t *testing.T) {
 	check(localRun(t, from, strings.Repeat("a", remote.MaxSecret+1), "set", "too-large", "--vault", "local"), 0)
 	check(localRevealRun(t, from, "push", "--all", "--overwrite"), 2, "remote secret limit")
 	assertRequests(3, 3, 4)
+
+	// Without --from, push follows the effective vault rather than a
+	// hardcoded "local".
+	fromDefault := newClient()
+	check(localRun(t, fromDefault, "", "init"), 0)
+	check(localRun(t, fromDefault, "", "vault", "add", "work"), 0)
+	check(localRun(t, fromDefault, "", "init", "--vault", "work"), 0)
+	check(localRun(t, fromDefault, localSecret, "set", "work-token", "--vault", "work"), 0)
+	check(localRun(t, fromDefault, "", "vault", "default", "work"), 0)
+	check(localRunNoTTY(t, fromDefault, "push", "--all", "--dry-run"), 0,
+		"create work-token", "create 1, overwrite 0, skip 0")
 }
 
 func TestPushPartialAndSingleFailureReceipts(t *testing.T) {
@@ -229,9 +243,9 @@ func TestPushPartialAndSingleFailureReceipts(t *testing.T) {
 		t.Fatalf("partial push exited 0; stdout=%q stderr=%q", partial.stdout, partial.stderr)
 	}
 	var receipt struct {
-		Action  string         `json:"action"`
-		DryRun  bool           `json:"dry_run"`
-		Items   []struct {
+		Action string `json:"action"`
+		DryRun bool   `json:"dry_run"`
+		Items  []struct {
 			Ref    string `json:"ref"`
 			Status string `json:"status"`
 			Error  string `json:"error"`

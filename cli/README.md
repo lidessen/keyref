@@ -6,7 +6,7 @@ Run `keyref <command> --help` for grouped flags and examples. The [Keyref Agent 
 
 A **source** is a place where Keyref stores credentials. The CLI supports offline local vaults, a GitHub account vault, and the frozen paired owner vault.
 
-On the paired vault the stdout never contains secret plaintext. `keyref get --reveal` supports local and remote sources and requires confirmation on the controlling terminal.
+On the paired vault the stdout never contains secret plaintext. `keyref get --reveal` is local-only and requires confirmation on the controlling terminal.
 
 See the "reference syntax", "exec" and "CLI" sections of [docs/design.md](../docs/design.md) for the design, and [docs/protocol.md](../docs/protocol.md) for the wire format.
 
@@ -17,15 +17,15 @@ Commands (design §12.2 and §17, implemented):
 | `keyref init` | Create the local vault; the master key goes to the OS keyring |
 | `keyref set <ref>` | Store a secret read from stdin (`--raw` keeps every byte) in the selected writable vault |
 | `keyref import-env --file PATH --map NAME=REF` | Import explicitly selected assignments into a local vault |
-| `keyref get <ref>` | Masked metadata as text or JSON. The `--reveal` mode for local and remote vaults requires terminal confirmation and writes raw bytes |
+| `keyref get <ref>` | Masked metadata as text or JSON. The `--reveal` mode is local-only, requires terminal confirmation, and writes raw bytes |
 | `keyref rename <old-ref> <new-ref> [--vault NAME]` | Change an entry's ref within one local vault |
 | `keyref push [--all] [--from NAME] [--overwrite] [--dry-run] [REF...]` | Copy local entries to the signed-in remote vault |
 | `keyref pull [--all] [--to NAME] [--overwrite] [--dry-run] [REF...]` | Copy remote entries into a local vault |
 | `keyref delete <ref>` | Delete an entry from a local or remote vault |
 | `keyref doctor [--vault NAME]` | Diagnose the selected vault without changing it |
-| `keyref list` | Names, refs, masks and source names across configured vaults |
+| `keyref list` | Names, refs, masks and vault names in the effective vault; `--all` lists every available vault |
 | `keyref exec -- ...` | Inject secrets into a child process, redact stdout/stderr; supports `--env`, `--stdin`, `--stdin-login`, `--fd`, `--pty`/`--reply` |
-| `keyref source list\|default\|add\|remove` | Show or configure the sources |
+| `keyref vault list\|default\|add\|remove` | Show or configure vaults |
 | `keyref pair` | Generate a device key, show a QR code in the terminal, pair with the owner vault (owner app deferred; path frozen) |
 | `keyref session` | Establish or renew a server session (challenge for a token, protocol §6.7) |
 | `keyref status [--vault NAME] [--all]` | Report the selected vault, or use `--all` to report every configured vault. Local status shows the vault file, key source, and lock flag. Sync status shows pairing, session, and grant lifetime. Remote status shows the origin and session state. |
@@ -40,9 +40,9 @@ On the paired vault there is no `reveal`, no `export` and no `--print`; the JSON
 
 ### Sources
 
-By default, `keyref list` shows entries across initialized local vaults, the signed-in account vault, and the paired vault if present. If the configured account vault is signed out or its session has expired, automatic discovery lists the other available vaults and prints a warning to stderr. Listing still fails if no vault is available or the remote vault is selected directly. Output identifies each source, including when a ref appears in multiple vaults. `keyref list --vault NAME` selects a source. Use `--type login` to match an entry type and `--url github.com` (or a full URL) to match a hostname. Hostnames are case-insensitive; a filter with a port requires that port, while a filter without one matches any port. Both filters can be combined and work with `--json`. The MCP `list` tool accepts the same optional `type` and `url` filters. Entries without a URL do not match a URL filter.
+By default, `keyref list` queries only the effective default vault. `keyref list --all` discovers across initialized local vaults, the signed-in account vault, and the paired vault if present, and is mutually exclusive with `--vault`. Under `--all`, if the configured account vault is signed out or its session has expired, listing shows the other available vaults and prints a warning to stderr. Listing still fails if no vault is available or the remote vault is selected directly. Output identifies each vault, including when a ref appears in multiple vaults. `keyref list --vault NAME` selects one vault. Use `--type login` to match an entry type and `--url github.com` (or a full URL) to match a hostname. Hostnames are case-insensitive; a filter with a port requires that port, while a filter without one matches any port. Both filters can be combined and work with `--json`. The MCP `list` tool accepts the same optional `type` and `url` filters. Entries without a URL do not match a URL filter.
 
-`keyref set REF` writes to the only initialized writable vault. With several writable vaults, choose one with `--vault NAME`. The `KEYREF_VAULT` environment variable also selects a source for either command. Other source-aware commands use the configured default when neither override is provided.
+`keyref set REF` writes to the only initialized writable vault. With several writable vaults, choose one with `--vault NAME`. The `KEYREF_VAULT` environment variable also selects a vault for either command. Other vault-aware commands use the effective default when neither override is provided.
 
 | Source | Kind | Notes |
 | --- | --- | --- |
@@ -50,9 +50,9 @@ By default, `keyref list` shows entries across initialized local vaults, the sig
 | `remote` | remote | The account vault for the current server. Read and write after `keyref remote login` |
 | `sync` | sync | The paired owner vault. Read only: the CLI may never create, edit or delete an item (design §2.1); frozen while the owner app is deferred |
 
-`keyref source add NAME --path /absolute/vault.db` registers another local vault; `keyref source remove NAME` drops it from the configuration and leaves its file alone. A local vault's directory must be private (mode 0700) — keyref refuses to create or open one otherwise.
+`keyref vault add NAME --path /absolute/vault.db` registers another local vault; `keyref vault remove NAME` drops it from the configuration and leaves its file alone. A local vault's directory must be private (mode 0700) — keyref refuses to create or open one otherwise.
 
-`keyref pair` makes `sync` the default source, which is what the commands did before sources existed; `keyref source default local` switches back.
+`keyref pair` makes `sync` the default vault, which is what the commands did before vaults existed; `keyref vault default local` switches back.
 
 ### Local sources
 
@@ -69,7 +69,7 @@ keyref delete new-ref
 
 The master key is 32 random bytes. `keyref init` generates one and stores it in the OS keyring (macOS Keychain, Linux Secret Service); `KEYREF_LOCAL_MASTER` overrides it for headless use, carrying the same key as the standard base64 encoding of 32 bytes. An environment-provided key is used as-is and never copied into the keyring. Losing the key means losing the vault — keyref cannot recover or regenerate it.
 
-`set` reads 1 byte to 1 MiB from stdin. By default exactly one trailing newline (`\n` or `\r\n`) is stripped, so `echo "$TOKEN" | keyref set tok` stores the token itself; `--raw` keeps every byte. When stdin is a terminal the value is read as one line without echo. The value never appears in the command arguments or in any output, and the result says `Set local/tok` (or `{"action":"set","vault":"local","ref":"tok"}` with `--json`). A value shorter than 8 bytes gets a warning on stderr because redaction is less reliable for short values. A ref follows design §6.1 — one lowercase letter, or 2–64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit — and `set` refuses anything else. `--description`, repeatable `--allow-host`, repeatable `--expect-command`, and `--allow-argv` write the entry meta; a replacement rewrites the whole meta, so a caller that does not know the value cannot keep or widen the old policy. `get` prints the mask sealed at write time (a known §6.1 prefix plus the last four characters when the value is long enough, otherwise `***`). `--reveal` writes only the raw secret bytes to stdout and is available for local and remote sources. It asks for confirmation on the controlling terminal (`/dev/tty`, answering `y` or `yes`), never on stdin/stdout, so `keyref get tok --reveal | pbcopy` still works; without a controlling terminal it refuses with exit 10. There is no flag or environment variable that skips the confirmation.
+`set` reads 1 byte to 1 MiB from stdin. By default exactly one trailing newline (`\n` or `\r\n`) is stripped, so `echo "$TOKEN" | keyref set tok` stores the token itself; `--raw` keeps every byte. When stdin is a terminal the value is read as one line without echo. The value never appears in the command arguments or in any output, and the result says `Set local/tok` (or `{"action":"set","vault":"local","ref":"tok"}` with `--json`). A value shorter than 8 bytes gets a warning on stderr because redaction is less reliable for short values. A ref follows design §6.1 — one lowercase letter, or 2–64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit — and `set` refuses anything else. `--description`, repeatable `--allow-host`, repeatable `--expect-command`, and `--allow-argv` write the entry meta; a replacement rewrites the whole meta, so a caller that does not know the value cannot keep or widen the old policy. `get` prints the mask sealed at write time (a known §6.1 prefix plus the last four characters when the value is long enough, otherwise `***`). `--reveal` writes only the raw secret bytes to stdout and is available only for local vaults. It asks for confirmation on the controlling terminal (`/dev/tty`, answering `y` or `yes`), never on stdin/stdout, so `keyref get tok --reveal | pbcopy` still works; without a controlling terminal it refuses with exit 10. There is no flag or environment variable that skips the confirmation.
 
 A local vault stores each row id as an HMAC of the ref, but the ref itself, mask, size, description and policy live in a separately encrypted meta blob; `list` and `get` decrypt only that meta, never the secret. Without the master key the file reveals neither refs nor values. Vaults created before encrypted meta keep working: `get <ref>` returns a conservative `***` mask without decrypting or writing the row. Legacy rows remain absent from `list` until an authorized `exec` reads the secret and backfills its actual mask and size, or `set` replaces the row. The library marks unknown metadata as `Incomplete`; a lost original write time remains zero. Schema migration and backfill are safe across concurrent opens, replacements and deletions.
 
@@ -202,10 +202,9 @@ origin and run the GitHub device authorization flow:
 
 ```sh
 keyref remote login https://keys.example.com --default
-keyref remote status
+keyref status --vault remote
 keyref set example-token --vault remote < /path/to/token
 keyref get example-token --vault remote --json
-keyref get example-token --vault remote --reveal
 keyref exec --vault remote --dry-run --env TOKEN=example-token -- my-client
 keyref exec --vault remote --env TOKEN=example-token -- my-client
 keyref doctor --vault remote
@@ -220,22 +219,22 @@ Use `--force` to start a new GitHub device authorization. During authorization,
 Keyref prints the one-time code and attempts to copy it to the clipboard.
 Use `--open` to also open the verification page in your browser.
 
-Use `--default` at login or run `keyref source default remote` to select the
-account vault by default. Both `keyref remote status` and
-`keyref status --vault remote` show the origin and check the session with the
-server. Use `keyref status --all` to include all configured vaults.
+Use `--default` at login or run `keyref vault default remote` to select the
+account vault by default. `keyref status --vault remote` shows the origin and
+checks the session with the server. Use `keyref status --all` to include all
+configured vaults.
 
 Masked `get` supports text and JSON.
-`--reveal` writes raw bytes after confirmation on the controlling terminal.
 `exec` checks command policy and requires terminal confirmation before
 injecting credentials. `exec --dry-run` checks metadata and policy without
-a prompt or a child process. `doctor` reports the configured origin and
-whether a session is available in the keyring without contacting the server.
+a prompt or a child process. Remote vaults support environment, stdin, fd and PTY injection with
+`--vault remote`; `--stdin-login`, `--ssh`, `--reply` and `--allow-argv` are
+rejected. `doctor` reports the configured origin and whether a
+session is available in the keyring without contacting the server.
 
-`keyref remote get REF` still prints a tab-separated ref and mask, and
-accepts `--reveal`. `keyref remote exec --env NAME=REF -- COMMAND` remains
-available. Upgrade older clients before using remote injection on a migrated
-server.
+`keyref remote` only manages the account session (`login` and `logout`); use
+the unified `list`, `get`, `set`, `delete`, and `exec` commands with
+`--vault remote`.
 
 The server operator holds the account vault's wrapping key and can
 decrypt stored entries. The CLI keeps its session and vault key in the
@@ -247,9 +246,10 @@ up to 64 KiB each.
 ### Copy entries between vaults
 
 After signing in with `keyref remote login`, use `keyref push` to copy entries
-to the account vault or `keyref pull` to copy them back. Both commands default
-to the local vault named `local`. Use `--from NAME` with push or `--to NAME`
-with pull to select another local vault. Initialize the pull destination with
+to the account vault or `keyref pull` to copy them back. Without an explicit
+`--from` or `--to`, both commands use the effective vault, which must be a
+local vault. Use `--from NAME` with push or `--to NAME` with pull to select a
+different local vault. Initialize the pull destination with
 `keyref init --vault NAME` first.
 
 ```sh

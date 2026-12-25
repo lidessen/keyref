@@ -244,7 +244,7 @@ func ResolveSelection(p config.Paths, override string) (Selection, error) {
 	if name != "" {
 		entry, ok := cfg.Sources[name]
 		if !ok {
-			return Selection{}, fmt.Errorf("%w: %q (see keyref source list)", ErrUnknown, name)
+			return Selection{}, fmt.Errorf("%w: %q (see keyref vault list)", ErrUnknown, name)
 		}
 		return Selection{
 			Spec:     Spec{Name: name, Kind: entry.Kind, Path: entry.Path},
@@ -264,17 +264,62 @@ func Resolve(p config.Paths, override string) (Spec, error) {
 	return sel.Spec, nil
 }
 
-// CheckOperation rejects operations that have no implementation for a source.
+// CheckOperation rejects operations that have no implementation for a
+// source. An operation is a command name ("list", "get", "set", ...) or a
+// command-qualified injection capability ("get --reveal",
+// "exec --stdin-login", "exec --ssh", "exec --reply").
 func (s Spec) CheckOperation(operation string) error {
-	if s.Kind == KindRemote {
+	switch operation {
+	case "get --reveal":
+		if s.Kind == KindLocal {
+			return nil
+		}
+		if s.Kind == KindSync {
+			return fmt.Errorf("--reveal is not available on the paired vault: the CLI never prints a synced secret")
+		}
+		return fmt.Errorf("--reveal is not supported for source %q: reveal is available only on local vaults", s.Name)
+	case "exec --ssh":
+		if s.Kind != KindLocal {
+			return fmt.Errorf("SSH credentials are supported on local vaults")
+		}
+		return nil
+	case "exec --stdin-login", "exec --reply", "exec --allow-argv":
+		if s.Kind == KindRemote {
+			return fmt.Errorf("%s is not supported for source %q", strings.TrimPrefix(operation, "exec "), s.Name)
+		}
+		return nil
+	}
+	switch s.Kind {
+	case KindRemote:
 		switch operation {
-		case "list", "set", "get", "delete", "exec":
+		case "list", "get", "set", "delete", "exec", "status", "doctor",
+			"exec --env", "exec --pass", "exec --stdin", "exec --fd",
+			"exec --fd-template", "exec --fd-raw", "exec --pty":
 			return nil
 		case "mcp":
 			return fmt.Errorf("mcp is not supported for source %q", s.Name)
+		case "init", "rename", "ssh", "import-env":
+			return fmt.Errorf("%s is only supported on local vaults", operation)
+		default:
+			return fmt.Errorf("%s is not supported for source %q", operation, s.Name)
 		}
+	case KindSync:
+		switch operation {
+		case "list", "get", "exec", "mcp", "status", "doctor",
+			"exec --env", "exec --pass", "exec --stdin", "exec --stdin-login",
+			"exec --fd", "exec --fd-template", "exec --fd-raw", "exec --allow-argv",
+			"exec --pty", "exec --reply":
+			return nil
+		case "set", "delete":
+			return fmt.Errorf("%s is not supported for source %q: the paired vault is read-only for the CLI", operation, s.Name)
+		case "init", "rename", "ssh", "import-env":
+			return fmt.Errorf("%s is only supported on local vaults", operation)
+		default:
+			return fmt.Errorf("%s is not supported for source %q", operation, s.Name)
+		}
+	default:
+		return nil
 	}
-	return nil
 }
 
 // Specs lists every source, sorted by name.

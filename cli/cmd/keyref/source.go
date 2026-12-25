@@ -174,44 +174,44 @@ func openLocalMode(p config.Paths, spec source.Spec, readOnly bool) (*local.Stor
 	return vault, nil
 }
 
-// ---- source ----
+// ---- vault ----
 
-func sourceRootHelp() commandHelp {
+func vaultRootHelp() commandHelp {
 	return commandHelp{
 		args:     "<list|default|add|remove>",
-		summary:  "Show or configure credential sources.",
-		examples: []string{"keyref source list", "keyref source add team", "keyref source default team"},
+		summary:  "Show or configure credential vaults.",
+		examples: []string{"keyref vault list", "keyref vault add team", "keyref vault default team"},
 	}
 }
 
-func cmdSource(args []string) int {
+func cmdVault(args []string) int {
 	if len(args) == 0 {
-		return usageError("source", "missing command")
+		return usageError("vault", "missing command")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "-h", "--help":
-		fs := flag.NewFlagSet("source", flag.ContinueOnError)
-		handleHelp(fs, sourceRootHelp(), args[:1])
+		fs := flag.NewFlagSet("vault", flag.ContinueOnError)
+		handleHelp(fs, vaultRootHelp(), args[:1])
 		return 0
 	case "list":
-		fs := flag.NewFlagSet("source list", flag.ContinueOnError)
+		fs := flag.NewFlagSet("vault list", flag.ContinueOnError)
 		jsonOut := fs.Bool("json", false, "output compact JSON")
 		doc := commandHelp{
 			args:     "[--json]",
-			summary:  "List configured sources.",
+			summary:  "List configured vaults.",
 			groups:   []flagGroup{{"Output", []string{"json"}}},
-			examples: []string{"keyref source list", "keyref source list --json"},
+			examples: []string{"keyref vault list", "keyref vault list --json"},
 		}
 		if handleHelp(fs, doc, rest) {
 			return 0
 		}
 		pos, err := parseArgs(fs, rest)
 		if err != nil {
-			return parseError("source list", err)
+			return parseError("vault list", err)
 		}
 		if len(pos) != 0 {
-			return usageError("source list", "unexpected argument %q", pos[0])
+			return usageError("vault list", "unexpected argument %q", pos[0])
 		}
 		p, err := config.Locate()
 		if err != nil {
@@ -251,23 +251,23 @@ func cmdSource(args []string) int {
 		}
 		return 0
 	case "default":
-		fs := flag.NewFlagSet("source default", flag.ContinueOnError)
+		fs := flag.NewFlagSet("vault default", flag.ContinueOnError)
 		jsonOut := fs.Bool("json", false, "output compact JSON")
 		doc := commandHelp{
 			args:     "[NAME] [--json]",
-			summary:  "Show the current default source or set it to NAME.",
+			summary:  "Show the current default vault or set it to NAME.",
 			groups:   []flagGroup{{"Output", []string{"json"}}},
-			examples: []string{"keyref source default", "keyref source default local --json"},
+			examples: []string{"keyref vault default", "keyref vault default local --json"},
 		}
 		if handleHelp(fs, doc, rest) {
 			return 0
 		}
 		pos, err := parseArgs(fs, rest)
 		if err != nil {
-			return parseError("source default", err)
+			return parseError("vault default", err)
 		}
 		if len(pos) > 1 {
-			return usageError("source default", "unexpected argument %q", pos[1])
+			return usageError("vault default", "unexpected argument %q", pos[1])
 		}
 		if len(pos) == 0 {
 			p, err := config.Locate()
@@ -291,30 +291,30 @@ func cmdSource(args []string) int {
 		}
 		return printReceipt(*jsonOut, writeReceipt{Action: "default", Vault: pos[0]}, fmt.Sprintf("Default vault set to %s", pos[0]))
 	case "add":
-		fs := flag.NewFlagSet("source add", flag.ContinueOnError)
+		fs := flag.NewFlagSet("vault add", flag.ContinueOnError)
 		path := fs.String("path", "", "absolute path of the new local vault")
 		jsonOut := fs.Bool("json", false, "output compact JSON")
 		doc := commandHelp{
 			args:     "NAME [--path /absolute/vault.db] [--json]",
-			summary:  "Register a local source. Use keyref init --vault NAME to create its vault.",
+			summary:  "Register a local vault. Use keyref init --vault NAME to create its vault.",
 			groups:   []flagGroup{{"Vault", []string{"path PATH"}}, {"Output", []string{"json"}}},
-			examples: []string{"keyref source add team", "keyref source add team --path /path/to/team/vault.db --json"},
+			examples: []string{"keyref vault add team", "keyref vault add team --path /path/to/team/vault.db --json"},
 		}
 		if handleHelp(fs, doc, rest) {
 			return 0
 		}
 		pos, err := parseArgs(fs, rest)
 		if err != nil {
-			return parseError("source add", err)
+			return parseError("vault add", err)
 		}
 		if len(pos) == 0 {
-			return usageError("source add", "missing required argument NAME")
+			return usageError("vault add", "missing required argument NAME")
 		}
 		if len(pos) > 1 {
-			return usageError("source add", "unexpected argument %q", pos[1])
+			return usageError("vault add", "unexpected argument %q", pos[1])
 		}
 		if err := source.ValidateAdd(pos[0], *path); err != nil {
-			return usageError("source add", "%v", err)
+			return usageError("vault add", "%v", err)
 		}
 		spec, err := source.Add(mustPaths(), pos[0], *path)
 		if err != nil {
@@ -323,37 +323,37 @@ func cmdSource(args []string) int {
 		fmt.Fprintf(os.Stderr, "keyref: run `keyref init --vault %s` to create the vault\n", spec.Name)
 		return printReceipt(*jsonOut, writeReceipt{Action: "add", Vault: spec.Name, Path: spec.Path}, fmt.Sprintf("Added %s (%s)", spec.Name, spec.Path))
 	case "remove":
-		fs := flag.NewFlagSet("source remove", flag.ContinueOnError)
+		fs := flag.NewFlagSet("vault remove", flag.ContinueOnError)
 		jsonOut := fs.Bool("json", false, "output compact JSON")
 		doc := commandHelp{
 			args:     "NAME [--json]",
-			summary:  "Remove a source from the configuration and keep its vault file.",
+			summary:  "Remove a vault from the configuration and keep its vault file.",
 			groups:   []flagGroup{{"Output", []string{"json"}}},
-			examples: []string{"keyref source remove team", "keyref source remove team --json"},
+			examples: []string{"keyref vault remove team", "keyref vault remove team --json"},
 		}
 		if handleHelp(fs, doc, rest) {
 			return 0
 		}
 		pos, err := parseArgs(fs, rest)
 		if err != nil {
-			return parseError("source remove", err)
+			return parseError("vault remove", err)
 		}
 		if len(pos) == 0 {
-			return usageError("source remove", "missing required argument NAME")
+			return usageError("vault remove", "missing required argument NAME")
 		}
 		if len(pos) > 1 {
-			return usageError("source remove", "unexpected argument %q", pos[1])
+			return usageError("vault remove", "unexpected argument %q", pos[1])
 		}
 		if err := source.Remove(mustPaths(), pos[0]); err != nil {
 			return fatalf(1, "%v", err)
 		}
-		fmt.Fprintf(os.Stderr, "keyref: source %q removed; its vault file was left in place\n", pos[0])
+		fmt.Fprintf(os.Stderr, "keyref: vault %q removed; its vault file was left in place\n", pos[0])
 		return printReceipt(*jsonOut, writeReceipt{Action: "remove", Vault: pos[0]}, fmt.Sprintf("Removed %s", pos[0]))
 	default:
 		if strings.HasPrefix(cmd, "-") {
-			return usageError("source", "unknown flag: %s", cmd)
+			return usageError("vault", "unknown flag: %s", cmd)
 		}
-		return usageError("source", "unknown command %q", cmd)
+		return usageError("vault", "unknown command %q", cmd)
 	}
 }
 
@@ -635,8 +635,8 @@ func cmdRename(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
-	if spec.Kind != source.KindLocal {
-		return usageError("rename", "rename is only supported on local vaults; select one with --vault NAME")
+	if err := spec.CheckOperation("rename"); err != nil {
+		return usageError("rename", "%v", err)
 	}
 	vault, err := openLocal(p, spec)
 	if err != nil {
@@ -707,8 +707,8 @@ func cmdDelete(args []string) int {
 		}
 		return printReceipt(*jsonOut, writeReceipt{Action: "delete", Vault: spec.Name, Ref: ref}, fmt.Sprintf("Deleted %s/%s", spec.Name, ref))
 	}
-	if spec.Kind != source.KindLocal {
-		return usageError("delete", "the paired vault is read-only for the CLI; delete items on iOS")
+	if err := spec.CheckOperation("delete"); err != nil {
+		return usageError("delete", "%v", err)
 	}
 	vault, err := openLocal(p, spec)
 	if err != nil {

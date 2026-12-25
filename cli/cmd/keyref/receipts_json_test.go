@@ -27,38 +27,38 @@ func TestUnifiedWriteReceiptsAndLockStdout(t *testing.T) {
 	if out != "Initialized local\n" || stderr != "" {
 		t.Fatalf("init text = (%q, %q)", out, stderr)
 	}
-	// source add
-	out, stderr = sshTestInvoke(t, nil, 0, "source", "add", "work", "--path", altPath, "--json")
+	// vault add
+	out, stderr = sshTestInvoke(t, nil, 0, "vault", "add", "work", "--path", altPath, "--json")
 	if out != `{"action":"add","vault":"work","path":"`+altPath+`"}`+"\n" {
-		t.Fatalf("source add --json = %q (stderr %q)", out, stderr)
+		t.Fatalf("vault add --json = %q (stderr %q)", out, stderr)
 	}
 	// init --json
 	out, stderr = sshTestInvoke(t, nil, 0, "init", "--vault", "work", "--json")
 	if out != `{"action":"init","vault":"work"}`+"\n" || stderr != "" {
 		t.Fatalf("init --json = (%q, %q)", out, stderr)
 	}
-	// source list --json
-	out, stderr = sshTestInvoke(t, nil, 0, "source", "list", "--json")
+	// vault list --json
+	out, stderr = sshTestInvoke(t, nil, 0, "vault", "list", "--json")
 	var vaults []vaultInfo
 	if err := json.Unmarshal([]byte(out), &vaults); err != nil || len(vaults) < 2 || stderr != "" {
-		t.Fatalf("source list --json = %q (%v, stderr %q)", out, err, stderr)
+		t.Fatalf("vault list --json = %q (%v, stderr %q)", out, err, stderr)
 	}
 	if strings.Contains(out, "\n  ") {
-		t.Fatalf("source list --json must be compact single-line: %q", out)
+		t.Fatalf("vault list --json must be compact single-line: %q", out)
 	}
-	// source default query --json
-	out, stderr = sshTestInvoke(t, nil, 0, "source", "default", "--json")
+	// vault default query --json
+	out, stderr = sshTestInvoke(t, nil, 0, "vault", "default", "--json")
 	if out != `{"vault":"local"}`+"\n" || stderr != "" {
-		t.Fatalf("source default --json = (%q, %q)", out, stderr)
+		t.Fatalf("vault default --json = (%q, %q)", out, stderr)
 	}
-	// source default set --json
-	out, stderr = sshTestInvoke(t, nil, 0, "source", "default", "work", "--json")
+	// vault default set --json
+	out, stderr = sshTestInvoke(t, nil, 0, "vault", "default", "work", "--json")
 	if out != `{"action":"default","vault":"work"}`+"\n" || stderr != "" {
-		t.Fatalf("source default set --json = (%q, %q)", out, stderr)
+		t.Fatalf("vault default set --json = (%q, %q)", out, stderr)
 	}
-	out, stderr = sshTestInvoke(t, nil, 0, "source", "default", "local")
+	out, stderr = sshTestInvoke(t, nil, 0, "vault", "default", "local")
 	if out != "Default vault set to local\n" || stderr != "" {
-		t.Fatalf("source default set text = (%q, %q)", out, stderr)
+		t.Fatalf("vault default set text = (%q, %q)", out, stderr)
 	}
 	// set (create and overwrite produce identical upsert receipt)
 	const secretVal = "synthetic-receipt-secret-value"
@@ -102,25 +102,25 @@ func TestUnifiedWriteReceiptsAndLockStdout(t *testing.T) {
 	if out != `{"action":"unlock"}`+"\n" || stderr != "" {
 		t.Fatalf("unlock --json = (%q, %q)", out, stderr)
 	}
-	// source remove
-	out, stderr = sshTestInvoke(t, nil, 0, "source", "remove", "work", "--json")
+	// vault remove
+	out, stderr = sshTestInvoke(t, nil, 0, "vault", "remove", "work", "--json")
 	if out != `{"action":"remove","vault":"work"}`+"\n" {
-		t.Fatalf("source remove --json = %q (stderr %q)", out, stderr)
+		t.Fatalf("vault remove --json = %q (stderr %q)", out, stderr)
 	}
 }
 
 func TestStatusNameDeduplicationAndJSON(t *testing.T) {
 	home, _ := isolatedEnv(t)
 	sshTestInvoke(t, nil, 0, "init")
-	sshTestInvoke(t, nil, 0, "source", "add", "work", "--path", filepath.Join(home, "work.db"))
+	sshTestInvoke(t, nil, 0, "vault", "add", "work", "--path", filepath.Join(home, "work.db"))
 	sshTestInvoke(t, nil, 0, "init", "--vault", "work")
 
 	out, _ := sshTestInvoke(t, nil, 0, "status", "--vault", "local")
-	if !strings.HasPrefix(out, "source: local\n") {
+	if !strings.HasPrefix(out, "vault: local\n") {
 		t.Fatalf("redundant (local) should be omitted: %q", out)
 	}
 	out, _ = sshTestInvoke(t, nil, 0, "status", "--vault", "work")
-	if !strings.HasPrefix(out, "source: work (local)\n") {
+	if !strings.HasPrefix(out, "vault: work (local)\n") {
 		t.Fatalf("non-matching kind should be shown: %q", out)
 	}
 	out, _ = sshTestInvoke(t, nil, 0, "status", "--all", "--json")
@@ -136,6 +136,61 @@ func TestStatusNameDeduplicationAndJSON(t *testing.T) {
 	}
 	if statuses[0].Locked == nil {
 		t.Fatalf("local status must always emit locked boolean: %+v", statuses[0])
+	}
+	foundLocal, foundWork := false, false
+	for _, st := range statuses {
+		switch st.Vault {
+		case "local":
+			foundLocal = st.Kind == "local" && st.Locked != nil
+		case "work":
+			foundWork = st.Kind == "local" && st.Locked != nil
+		}
+	}
+	if !foundLocal || !foundWork {
+		t.Fatalf("status JSON labels/fields mismatch text labels: %+v", statuses)
+	}
+	out, _ = sshTestInvoke(t, nil, 0, "status", "--vault", "work")
+	if !strings.Contains(out, "vault: work (local)\n") || !strings.Contains(out, "path: ") {
+		t.Fatalf("status text labels must match JSON fields: %q", out)
+	}
+}
+
+func TestListAllJSONIntersection(t *testing.T) {
+	home, _ := isolatedEnv(t)
+	sshTestInvoke(t, nil, 0, "init")
+	sshTestInvoke(t, []byte(localSecret), 0, "set", "shared", "--vault", "local")
+	sshTestInvoke(t, nil, 0, "vault", "add", "work", "--path", filepath.Join(home, "work.db"))
+	sshTestInvoke(t, nil, 0, "init", "--vault", "work")
+	sshTestInvoke(t, []byte(localSecret), 0, "set", "shared", "--vault", "work")
+
+	out, stderr := sshTestInvoke(t, nil, 0, "list", "--all", "--json")
+	if stderr != "" {
+		t.Fatalf("list --all --json stderr = %q", stderr)
+	}
+	var all []struct {
+		Ref   string `json:"ref"`
+		Vault string `json:"vault"`
+	}
+	if err := json.Unmarshal([]byte(out), &all); err != nil || len(all) != 2 {
+		t.Fatalf("list --all --json = %q (%v)", out, err)
+	}
+	vaults := map[string]bool{}
+	for _, e := range all {
+		vaults[e.Vault] = true
+	}
+	if !vaults["local"] || !vaults["work"] {
+		t.Fatalf("list --all --json vaults = %v (%q)", vaults, out)
+	}
+	if strings.Contains(out, "\n  ") {
+		t.Fatalf("list --all --json must be compact: %q", out)
+	}
+
+	out, _ = sshTestInvoke(t, nil, 0, "list", "--json")
+	if err := json.Unmarshal([]byte(out), &all); err != nil || len(all) != 1 || all[0].Vault != "local" {
+		t.Fatalf("list --json default vault = %q (%v)", out, err)
+	}
+	if out, stderr = sshTestInvoke(t, nil, 2, "list", "--all", "--vault", "local", "--json"); out != "" || !strings.Contains(stderr, "--all cannot be combined with --vault") {
+		t.Fatalf("list --all --vault conflict = (%q, %q)", out, stderr)
 	}
 }
 

@@ -123,14 +123,14 @@ func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
 		{"decider run extra arg", []string{"decider", "run", "--review-api", "https://example.test", "extra"}, "decider run"},
 		{"decider run unknown flag", []string{"decider", "run", "--bogus"}, "decider run"},
 		{"decider run missing review api", []string{"decider", "run"}, "decider run"},
-		{"source missing command", []string{"source"}, "source"},
-		{"source unknown command", []string{"source", "bogus"}, "source"},
-		{"source unknown flag", []string{"source", "--bogus"}, "source"},
-		{"source list extra arg", []string{"source", "list", "extra"}, "source list"},
-		{"source default extra arg", []string{"source", "default", "one", "two"}, "source default"},
-		{"source add missing name", []string{"source", "add"}, "source add"},
-		{"source add unknown flag", []string{"source", "add", "--bogus"}, "source add"},
-		{"source remove missing name", []string{"source", "remove"}, "source remove"},
+		{"vault missing command", []string{"vault"}, "vault"},
+		{"vault unknown command", []string{"vault", "bogus"}, "vault"},
+		{"vault unknown flag", []string{"vault", "--bogus"}, "vault"},
+		{"vault list extra arg", []string{"vault", "list", "extra"}, "vault list"},
+		{"vault default extra arg", []string{"vault", "default", "one", "two"}, "vault default"},
+		{"vault add missing name", []string{"vault", "add"}, "vault add"},
+		{"vault add unknown flag", []string{"vault", "add", "--bogus"}, "vault add"},
+		{"vault remove missing name", []string{"vault", "remove"}, "vault remove"},
 		{"remote missing command", []string{"remote"}, "remote"},
 		{"remote unknown command", []string{"remote", "bogus"}, "remote"},
 		{"remote unknown flag", []string{"remote", "--bogus"}, "remote"},
@@ -138,17 +138,7 @@ func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
 		{"remote login extra arg", []string{"remote", "login", "https://a.test", "https://b.test"}, "remote login"},
 		{"remote login invalid origin", []string{"remote", "login", "http://insecure.example"}, "remote login"},
 		{"remote logout extra arg", []string{"remote", "logout", "extra"}, "remote logout"},
-		{"remote status extra arg", []string{"remote", "status", "extra"}, "remote status"},
-		{"remote list extra arg", []string{"remote", "list", "extra"}, "remote list"},
-		{"remote get missing ref", []string{"remote", "get"}, "remote get"},
-		{"remote get invalid ref", []string{"remote", "get", "BAD_REF"}, "remote get"},
-		{"remote get unknown flag", []string{"remote", "get", "--bogus"}, "remote get"},
-		{"remote set missing ref", []string{"remote", "set"}, "remote set"},
-		{"remote set unknown flag", []string{"remote", "set", "--bogus"}, "remote set"},
-		{"remote delete missing ref", []string{"remote", "delete"}, "remote delete"},
-		{"remote exec missing env", []string{"remote", "exec", "--", "cmd"}, "remote exec"},
-		{"remote exec missing command", []string{"remote", "exec", "--env", "X=ref", "--"}, "remote exec"},
-		{"remote exec unknown flag", []string{"remote", "exec", "--bogus"}, "remote exec"},
+		{"list all with vault", []string{"list", "--all", "--vault", "local"}, "list"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,9 +181,8 @@ func TestMultiLevelHelpSharesCommandDefinitions(t *testing.T) {
 		{"set"}, {"import-env"}, {"rename"}, {"delete"}, {"list"}, {"get"},
 		{"status"}, {"lock"}, {"unlock"}, {"ssh"}, {"exec"}, {"doctor"},
 		{"mcp"}, {"update"}, {"push"}, {"pull"}, {"decider"}, {"decider", "run"},
-		{"source"}, {"source", "list"}, {"source", "default"}, {"source", "add"}, {"source", "remove"},
-		{"remote"}, {"remote", "login"}, {"remote", "logout"}, {"remote", "status"},
-		{"remote", "list"}, {"remote", "get"}, {"remote", "set"}, {"remote", "delete"}, {"remote", "exec"},
+		{"vault"}, {"vault", "list"}, {"vault", "default"}, {"vault", "add"}, {"vault", "remove"},
+		{"remote"}, {"remote", "login"}, {"remote", "logout"},
 	}
 	for _, route := range routes {
 		name := strings.Join(route, " ")
@@ -231,7 +220,8 @@ func TestHelpRootAndUnknownPaths(t *testing.T) {
 		{"help", "bogus"},
 		{"help", "__ssh-askpass"},
 		{"help", "get", "extra"},
-		{"help", "source", "bogus"},
+		{"help", "vault", "bogus"},
+		{"help", "remote", "get"},
 	} {
 		code, out, stderr := invokeDispatch(t, args...)
 		if code != 2 || out != "" {
@@ -399,9 +389,9 @@ func TestStaticFlagValidationIsSideEffectFree(t *testing.T) {
 		cmd    string
 		reason string
 	}{
-		{"source add relative path", []string{"source", "add", "team", "--path", "relative.db"}, "source add", "needs an absolute vault path"},
-		{"source add invalid name", []string{"source", "add", "BadName"}, "source add", "a source name"},
-		{"source add builtin", []string{"source", "add", "local"}, "source add", "built-in"},
+		{"vault add relative path", []string{"vault", "add", "team", "--path", "relative.db"}, "vault add", "needs an absolute vault path"},
+		{"vault add invalid name", []string{"vault", "add", "BadName"}, "vault add", "a source name"},
+		{"vault add builtin", []string{"vault", "add", "local"}, "vault add", "built-in"},
 		{"set invalid type", []string{"set", "prod", "--type", "bogus"}, "set", "--type must be secret, login, or ssh"},
 		{"set invalid auth", []string{"set", "prod", "--type", "ssh", "--auth", "bogus"}, "set", "--auth must be password or key"},
 		{"set key file conflict", []string{"set", "prod", "--type", "ssh", "--auth", "password", "--key-file", "key"}, "set", "--key-file requires --auth key"},
@@ -443,4 +433,77 @@ func TestStaticFlagValidationIsSideEffectFree(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRemovedCommandRoutes(t *testing.T) {
+	for _, args := range [][]string{
+		{"source"},
+		{"source", "list"},
+		{"source", "list", "--json"},
+		{"source", "default"},
+		{"source", "add", "team"},
+		{"source", "remove", "team"},
+		{"remote", "status"},
+		{"remote", "list"},
+		{"remote", "get", "ref"},
+		{"remote", "set", "ref"},
+		{"remote", "delete", "ref"},
+		{"remote", "exec", "--env", "K=ref", "--", "true"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			home, keyring := isolatedEnv(t)
+			code, out, stderr := invokeDispatch(t, args...)
+			if code != 2 || out != "" || !strings.Contains(stderr, "unknown command") {
+				t.Fatalf("exit %d stdout %q stderr %q", code, out, stderr)
+			}
+			for _, p := range []string{home, keyring} {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("removed route touched %s: %v", p, err)
+				}
+			}
+		})
+	}
+	for _, key := range []string{"source", "source list", "remote status", "remote get", "remote exec"} {
+		code, out, stderr := invokeDispatch(t, append([]string{"help"}, strings.Fields(key)...)...)
+		if code != 2 || out != "" || !strings.Contains(stderr, "unknown command") {
+			t.Fatalf("help %s: exit %d stdout %q stderr %q", key, code, out, stderr)
+		}
+	}
+}
+
+func TestUsageGroupsPlaceServerUnderTools(t *testing.T) {
+	out, stderr := sshTestInvoke(t, nil, 0, "help")
+	if stderr != "" {
+		t.Fatalf("help stderr = %q", stderr)
+	}
+	section := func(title string) string {
+		t.Helper()
+		start := strings.Index(out, title)
+		if start < 0 {
+			t.Fatalf("help missing section %q:\n%s", title, out)
+		}
+		rest := out[start+len(title):]
+		if end := strings.Index(rest, "\n\n"); end >= 0 {
+			return rest[:end]
+		}
+		return rest
+	}
+	tools := section("vaults & tools:")
+	for _, want := range []string{"server", "vault", "remote", "push", "pull"} {
+		if !strings.Contains(tools, want) {
+			t.Fatalf("vaults & tools missing %q: %q", want, tools)
+		}
+	}
+	if strings.Contains(tools, "source") {
+		t.Fatalf("vaults & tools still lists source: %q", tools)
+	}
+	paired := section("paired vault (iOS):")
+	for _, want := range []string{"pair", "session", "sync", "decider"} {
+		if !strings.Contains(paired, want) {
+			t.Fatalf("paired vault group missing %q: %q", want, paired)
+		}
+	}
+	if strings.Contains(paired, "server") {
+		t.Fatalf("paired vault group still lists server: %q", paired)
+	}
 }

@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
@@ -152,9 +151,9 @@ func remoteSessionErrorTo(w io.Writer, err error) int {
 
 func remoteRootHelp() commandHelp {
 	return commandHelp{
-		args:     "<login|logout|status|list|get|set|delete|exec>",
-		summary:  "Use a GitHub-authenticated account vault.",
-		examples: []string{"keyref remote login", "keyref remote list"},
+		args:     "<login|logout>",
+		summary:  "Sign in to or out of a GitHub-authenticated account vault.",
+		examples: []string{"keyref remote login", "keyref remote logout"},
 	}
 }
 
@@ -171,105 +170,36 @@ func cmdRemote(args []string) int {
 	if strings.HasPrefix(cmd, "-") {
 		return usageError("remote", "unknown flag: %s", cmd)
 	}
-	if cmd == "login" {
-		return cmdRemoteLogin(rest)
-	}
-	fs := flag.NewFlagSet("remote "+cmd, flag.ContinueOnError)
-	var doc commandHelp
-	var reveal, raw, jsonOut bool
-	var envs multiFlag
 	switch cmd {
-	case "status":
-		doc = commandHelp{summary: "Report remote vault session status.", examples: []string{"keyref remote status"}}
+	case "login":
+		return cmdRemoteLogin(rest)
 	case "logout":
-		fs.BoolVar(&jsonOut, "json", false, "output compact JSON")
-		doc = commandHelp{
-			args:     "[--json]",
-			summary:  "End the remote vault session.",
-			groups:   []flagGroup{{"Output", []string{"json"}}},
-			examples: []string{"keyref remote logout", "keyref remote logout --json"},
-		}
-	case "list":
-		doc = commandHelp{summary: "List remote refs and masks.", examples: []string{"keyref remote list"}}
-	case "delete":
-		doc = commandHelp{args: "REF", summary: "Delete a remote vault entry.", examples: []string{"keyref remote delete old-token"}}
-	case "get":
-		fs.BoolVar(&reveal, "reveal", false, "write raw bytes after terminal confirmation")
-		doc = commandHelp{
-			args: "REF [--reveal]", summary: "Show masked metadata for a remote vault entry.",
-			groups: []flagGroup{{"Output", []string{"reveal"}}}, examples: []string{"keyref remote get github-token"},
-		}
-	case "set":
-		fs.BoolVar(&raw, "raw", false, "keep input bytes unchanged")
-		doc = commandHelp{
-			args: "[--raw] REF", summary: "Store a single secret from stdin in the remote vault.",
-			groups: []flagGroup{{"Input", []string{"raw"}}}, examples: []string{"keyref remote set github-token < token-file"},
-		}
-	case "exec":
-		fs.Var(&envs, "env", "inject a remote secret as an environment variable (repeatable)")
-		doc = commandHelp{
-			args: "--env NAME=REF -- COMMAND", summary: "Inject remote credentials after confirmation on the controlling terminal.",
-			groups:   []flagGroup{{"Injection", []string{"env NAME=REF"}}},
-			examples: []string{"keyref remote exec --env GH_TOKEN=github-token -- gh api user --jq .login"},
-		}
+		return cmdRemoteLogout(rest)
 	default:
 		return usageError("remote", "unknown command %q", cmd)
 	}
-	if handleHelp(fs, doc, rest) {
+}
+
+func cmdRemoteLogout(args []string) int {
+	fs := flag.NewFlagSet("remote logout", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "output compact JSON")
+	doc := commandHelp{
+		args:     "[--json]",
+		summary:  "End the remote vault session.",
+		groups:   []flagGroup{{"Output", []string{"json"}}},
+		examples: []string{"keyref remote logout", "keyref remote logout --json"},
+	}
+	if handleHelp(fs, doc, args) {
 		return 0
 	}
-	var positionals, argv []string
-	switch cmd {
-	case "status", "logout", "list":
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return parseError("remote "+cmd, err)
-		}
-		if len(pos) != 0 {
-			return usageError("remote "+cmd, "unexpected argument %q", pos[0])
-		}
-	case "get", "set", "delete":
-		pos, err := parseArgs(fs, rest)
-		if err != nil {
-			return parseError("remote "+cmd, err)
-		}
-		if len(pos) == 0 {
-			return usageError("remote "+cmd, "missing required argument REF")
-		}
-		if len(pos) > 1 {
-			return usageError("remote "+cmd, "unexpected argument %q", pos[1])
-		}
-		if !local.ValidRef(pos[0]) {
-			return usageError("remote "+cmd, "invalid ref %q", pos[0])
-		}
-		positionals = pos
-	case "exec":
-		if err := fs.Parse(rest); err != nil {
-			return parseError("remote exec", err)
-		}
-		argv = fs.Args()
-		if len(envs) == 0 {
-			return usageError("remote exec", "requires at least one --env NAME=REF")
-		}
-		if len(argv) == 0 {
-			return usageError("remote exec", "missing command after --")
-		}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("remote logout", err)
 	}
-	if cmd == "status" {
-		p, err := config.Locate()
-		if err != nil {
-			return fatalf(1, "could not resolve keyref configuration")
-		}
-		return statusSource(p, source.Spec{Name: source.RemoteName, Kind: source.KindRemote})
+	if len(rest) != 0 {
+		return usageError("remote logout", "unexpected argument %q", rest[0])
 	}
-	readOnly := cmd == "list" || cmd == "get"
-	var p config.Paths
-	var err error
-	if readOnly {
-		p, err = config.Locate()
-	} else {
-		p, err = config.Resolve()
-	}
+	p, err := config.Resolve()
 	if err != nil {
 		return fatalf(1, "could not resolve keyref configuration")
 	}
@@ -279,12 +209,7 @@ func cmdRemote(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	var ks keyring.SecretStore
-	if readOnly {
-		ks, err = secretStoreReadOnlyOrError()
-	} else {
-		ks, err = secretStoreOrError()
-	}
+	ks, err := secretStoreOrError()
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
@@ -293,45 +218,13 @@ func cmdRemote(args []string) int {
 		return remoteSessionError(err)
 	}
 	defer clear(c.session.VaultKey)
-	switch cmd {
-	case "logout":
-		err := c.request(ctx, http.MethodDelete, "session", nil, nil)
-		if err != nil && !remoteSessionExpired(err) {
-			return remoteFail(err)
-		}
-		if err := ks.Delete(remoteKeyringService, slot); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return fatalf(1, "could not clear remote login state")
-		}
-		return printReceipt(jsonOut, writeReceipt{Action: "logout", Vault: source.RemoteName}, "Logged out of remote")
-	case "list":
-		metas, err := c.listMetadata(ctx)
-		if err != nil {
-			return remoteFail(err)
-		}
-		sort.Slice(metas, func(i, j int) bool { return metas[i].Ref < metas[j].Ref })
-		for _, meta := range metas {
-			fmt.Printf("%s\t%s\n", meta.Ref, meta.Mask)
-		}
-		return 0
-	case "get":
-		return c.get(ctx, positionals[0], true, false, reveal)
-	case "delete":
-		id := remote.ItemID(c.session.VaultKey, positionals[0])
-		if err := c.request(ctx, http.MethodDelete, "items/"+id, nil, nil); err != nil {
-			return remoteFail(err)
-		}
-		return printReceipt(false, writeReceipt{Action: "delete", Vault: source.RemoteName, Ref: positionals[0]}, fmt.Sprintf("Deleted %s/%s", source.RemoteName, positionals[0]))
-	case "set":
-		if code := c.putFromStdin(ctx, positionals[0], raw, ""); code != 0 {
-			return code
-		}
-		return printReceipt(false, writeReceipt{Action: "set", Vault: source.RemoteName, Ref: positionals[0]}, fmt.Sprintf("Set %s/%s", source.RemoteName, positionals[0]))
-	case "exec":
-		return c.runExec(ctx, execOptions{
-			EnvRefs: envs, Argv: argv, Stdout: os.Stdout, Stderr: os.Stderr,
-		})
+	if err := c.request(ctx, http.MethodDelete, "session", nil, nil); err != nil && !remoteSessionExpired(err) {
+		return remoteFail(err)
 	}
-	return usageError("remote", "unknown command %q", cmd)
+	if err := ks.Delete(remoteKeyringService, slot); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return fatalf(1, "could not clear remote login state")
+	}
+	return printReceipt(*jsonOut, writeReceipt{Action: "logout", Vault: source.RemoteName}, "Logged out of remote")
 }
 
 func cmdRemoteLogin(args []string) int {
@@ -660,9 +553,9 @@ func (c *remoteClient) item(ctx context.Context, ref string, metaOnly bool) (rem
 	return i, err
 }
 
-func runRemoteGet(p config.Paths, ref string, jsonOut, reveal bool) int {
+func runRemoteGet(p config.Paths, ref string, jsonOut bool) int {
 	if !local.ValidRef(ref) {
-		return usageError("remote get", "invalid remote ref")
+		return usageError("get", "invalid remote ref")
 	}
 	c, err := loadRemoteSourceReadOnly(p)
 	if err != nil {
@@ -671,38 +564,17 @@ func runRemoteGet(p config.Paths, ref string, jsonOut, reveal bool) int {
 	defer clear(c.session.VaultKey)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return c.get(ctx, ref, false, jsonOut, reveal)
+	return c.get(ctx, ref, jsonOut)
 }
 
-// rawTab preserves the tab-separated output of keyref remote get.
-func (c *remoteClient) get(ctx context.Context, ref string, rawTab, jsonOut, reveal bool) int {
-	if reveal {
-		if err := confirmReveal(ref); err != nil {
-			return fatalf(exitcode.PolicyRejection, "%v", err)
-		}
-	}
-	item, err := c.item(ctx, ref, !reveal)
+func (c *remoteClient) get(ctx context.Context, ref string, jsonOut bool) int {
+	item, err := c.item(ctx, ref, true)
 	if err != nil {
 		return remoteFail(err)
 	}
 	m, err := c.metadata(item)
 	if err != nil {
 		return remoteFail(err)
-	}
-	if reveal {
-		raw, err := c.openValue(item)
-		defer clear(raw)
-		if err != nil {
-			return fatalf(exitcode.UnwrapFailed, "could not decrypt remote value")
-		}
-		if _, err := os.Stdout.Write(raw); err != nil {
-			return fatalf(1, "could not write remote value: %v", err)
-		}
-		return 0
-	}
-	if rawTab {
-		fmt.Printf("%s\t%s\n", m.Ref, m.Mask)
-		return 0
 	}
 	e := remoteEntry(m)
 	return printEntry(&e, jsonOut)
@@ -725,14 +597,14 @@ func (c *remoteClient) putFromStdin(ctx context.Context, ref string, raw bool, d
 	value, err := readLocalSecret(os.Stdin, raw)
 	defer clear(value)
 	if err != nil || len(value) == 0 || len(value) > remote.MaxSecret {
-		return usageError("remote set", "remote secret must be between 1 and 65536 bytes")
+		return usageError("set", "remote secret must be between 1 and 65536 bytes")
 	}
 	id := remote.ItemID(c.session.VaultKey, ref)
 	key := remote.CipherKey(c.session.VaultKey)
 	defer clear(key)
 	rawMeta, err := json.Marshal(remote.Metadata{Ref: ref, Mask: local.Mask(value), Size: len(value), Description: description})
 	if err != nil || len(rawMeta) > remote.MaxMetadata {
-		return usageError("remote set", "remote metadata exceeds size limit")
+		return usageError("set", "remote metadata exceeds size limit")
 	}
 	meta, err := crypto.SealBlob(key, remote.ItemAAD(id, "meta"), rawMeta)
 	if err != nil {
@@ -749,9 +621,6 @@ func (c *remoteClient) putFromStdin(ctx context.Context, ref string, raw bool, d
 }
 
 func runRemoteExec(p config.Paths, opts execOptions) int {
-	if opts.LoginRef != "" || len(opts.Replies) > 0 {
-		return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "--stdin-login and --reply are unsupported by the remote source")
-	}
 	var c *remoteClient
 	var err error
 	if opts.DryRun {

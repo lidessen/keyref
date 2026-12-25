@@ -97,8 +97,8 @@ func dispatch(cmd string, args []string) int {
 		return cmdTransfer(cmd, args)
 	case "server":
 		return cmdServer(args)
-	case "source":
-		return cmdSource(args)
+	case "vault":
+		return cmdVault(args)
 	case "decider":
 		return cmdDecider(args)
 	case "pair":
@@ -189,18 +189,18 @@ core commands:
   set, get, list, ssh, exec, import-env, rename, delete
 
 vaults & tools:
-  init, status, doctor, lock, unlock, source, remote, push, pull, mcp, update, version
+  init, status, doctor, lock, unlock, vault, remote, push, pull, server, mcp, update, version
 
 paired vault (iOS):
-  pair, session, sync, server, decider
+  pair, session, sync, decider
 
-sources:
+vaults:
   local                 offline vault (default; supports all credential types)
   remote                signed-in GitHub account vault
   sync                  paired iOS vault (read-only for the CLI)
-  Select with --vault NAME or KEYREF_VAULT. List discovers across vaults by
-  default. Set requires a selection when several writable vaults are available.
-  Use keyref source default NAME to save a default for other commands.
+  Select with --vault NAME or KEYREF_VAULT. List queries the effective default
+  vault unless --all is passed. Set requires a selection when several writable
+  vaults are available. Use keyref vault default NAME to save a default.
 
 examples:
   keyref set github-token < token-file
@@ -312,7 +312,7 @@ func existingStoreReadOnly(p config.Paths) (*cache.Store, error) {
 func cmdServer(args []string) int {
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	doc := commandHelp{
-		args: "[set <origin>]", summary: "Show or set the paired vault server origin.", examples: []string{"keyref server", "keyref server set https://sync.example.com"},
+		args: "[set <origin>]", summary: "Show or set the server origin.", examples: []string{"keyref server", "keyref server set https://sync.example.com"},
 	}
 	if handleHelp(fs, doc, args) {
 		return 0
@@ -385,10 +385,10 @@ func cmdPair(args []string) int {
 		return fatalf(1, "%v", err)
 	}
 	// Pairing means this CLI is now backed by the iOS vault: make it
-	// the default source, which is also what the commands did before
-	// sources existed. `keyref source default local` switches back.
+	// the default vault, which is also what the commands did before
+	// vaults existed. `keyref vault default local` switches back.
 	if err := source.SetDefault(p, source.SyncName); err != nil {
-		fmt.Fprintf(os.Stderr, "keyref: paired, but could not set the default source: %v\n", err)
+		fmt.Fprintf(os.Stderr, "keyref: paired, but could not set the default vault: %v\n", err)
 	}
 	return 0
 }
@@ -490,19 +490,22 @@ func cmdList(args []string) int {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "output compact JSON")
 	sourceName := fs.String("vault", "", "vault to operate on")
+	all := fs.Bool("all", false, "list every available vault")
 	entryType := fs.String("type", "", "filter by entry type")
 	entryURL := fs.String("url", "", "filter by URL or hostname")
 	doc := commandHelp{
-		args:    "[flags]",
-		summary: "List masked metadata across configured vaults. Filter by credential type (secret, login, ssh) or hostname.",
+		args:    "[flags] [--vault NAME | --all]",
+		summary: "List masked metadata in the current vault. Filter by credential type (secret, login, ssh) or hostname. --all lists every available vault and cannot be combined with --vault.",
 		groups: []flagGroup{
 			{"Filters", []string{"type TYPE", "url HOST"}},
 			{"Output", []string{"json"}},
-			{"Vault", []string{"vault NAME"}},
+			{"Vault", []string{"vault NAME", "all"}},
 		},
 		examples: []string{
 			"keyref list --type login --url example.com",
 			"keyref list --type ssh --vault local --json",
+			"keyref list --all",
+			"keyref list --all --json",
 		},
 	}
 	if handleHelp(fs, doc, args) {
@@ -515,6 +518,7 @@ func cmdList(args []string) int {
 	if len(rest) != 0 {
 		return usageError("list", "unexpected argument %q", rest[0])
 	}
+	var hasVault bool
 	var filter listFilter
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -522,8 +526,13 @@ func cmdList(args []string) int {
 			filter.Type = entryType
 		case "url":
 			filter.URL = entryURL
+		case "vault":
+			hasVault = true
 		}
 	})
+	if *all && hasVault {
+		return usageError("list", "--all cannot be combined with --vault")
+	}
 	if err := filter.validate(); err != nil {
 		return fatalf(2, "%v", err)
 	}
@@ -531,7 +540,7 @@ func cmdList(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
-	return listSources(p, *sourceName, *jsonOut, filter)
+	return listSources(p, *sourceName, *all, *jsonOut, filter)
 }
 
 func syncList(p config.Paths, vault string) ([]meta.Entry, int) {
@@ -560,7 +569,7 @@ func syncList(p config.Paths, vault string) ([]meta.Entry, int) {
 func cmdGet(args []string) int {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "output masked metadata as compact JSON")
-	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local and remote; incompatible with --json)")
+	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local only; incompatible with --json)")
 	sourceName := fs.String("vault", "", "vault to operate on")
 	doc := commandHelp{
 		args:    "<ref> [flags]",
@@ -602,14 +611,16 @@ func cmdGet(args []string) int {
 	if err := spec.CheckOperation("get"); err != nil {
 		return fatalf(2, "%v", err)
 	}
+	if *reveal {
+		if err := spec.CheckOperation("get --reveal"); err != nil {
+			return usageError("get", "%v", err)
+		}
+	}
 	if spec.Kind == source.KindLocal {
 		return runLocalGet(p, spec, ref, *jsonOut, *reveal)
 	}
 	if spec.Kind == source.KindRemote {
-		return runRemoteGet(p, ref, *jsonOut, *reveal)
-	}
-	if *reveal {
-		return usageError("get", "--reveal is not available on the paired vault: the CLI never prints a synced secret")
+		return runRemoteGet(p, ref, *jsonOut)
 	}
 	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
@@ -652,7 +663,7 @@ func unwrapOrGeneric(w io.Writer, err error) int {
 func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	vault := fs.String("vault", "", "vault to inspect")
-	all := fs.Bool("all", false, "report every configured source")
+	all := fs.Bool("all", false, "report every configured vault")
 	jsonOut := fs.Bool("json", false, "output compact JSON")
 	doc := commandHelp{
 		args:    "[--vault NAME | --all] [--json]",
@@ -741,7 +752,7 @@ func collectStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
 // read-only: it never creates a file it does not find — in particular no
 // cache.sqlite on a local-only installation.
 func statusSource(p config.Paths, spec source.Spec) int {
-	fmt.Printf("source: %s\n", formatStatusName(spec.Name, string(spec.Kind)))
+	fmt.Printf("vault: %s\n", formatStatusName(spec.Name, string(spec.Kind)))
 	switch spec.Kind {
 	case source.KindLocal:
 		return statusLocal(p, spec)
@@ -812,9 +823,9 @@ func statusLocal(p config.Paths, spec source.Spec) int {
 		return code
 	}
 	if st.Exists != nil && !*st.Exists {
-		fmt.Printf("vault: %s (not created yet; run keyref init --vault %s)\n", st.Path, st.Vault)
+		fmt.Printf("path: %s (not created yet; run keyref init --vault %s)\n", st.Path, st.Vault)
 	} else {
-		fmt.Printf("vault: %s (exists)\n", st.Path)
+		fmt.Printf("path: %s (exists)\n", st.Path)
 	}
 	if st.KeyError != "" {
 		fmt.Printf("key: %s (%s)\n", st.Key, st.KeyError)
@@ -878,7 +889,7 @@ func statusSync(p config.Paths) int {
 	if code != 0 {
 		return code
 	}
-	fmt.Printf("server: %s\n", res.Origin)
+	fmt.Printf("origin: %s\n", res.Origin)
 	if res.Paired != nil && *res.Paired {
 		fmt.Printf("pairing: vault %s\n", res.VaultID)
 	} else {
@@ -1128,11 +1139,28 @@ func runExecCore(opts execOptions) int {
 			return fatalfTo(opts.Stderr, 1, "%v", err)
 		}
 	}
-	if opts.SSHRef != "" && spec.Kind != source.KindLocal {
-		return fatalfTo(opts.Stderr, 2, "SSH credentials are supported on local vaults")
-	}
 	if err := spec.CheckOperation("exec"); err != nil {
 		return fatalfTo(opts.Stderr, 2, "%v", err)
+	}
+	if opts.SSHRef != "" {
+		if err := spec.CheckOperation("exec --ssh"); err != nil {
+			return fatalfTo(opts.Stderr, 2, "%v", err)
+		}
+	}
+	if opts.LoginRef != "" {
+		if err := spec.CheckOperation("exec --stdin-login"); err != nil {
+			return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "%v", err)
+		}
+	}
+	if len(opts.Replies) > 0 {
+		if err := spec.CheckOperation("exec --reply"); err != nil {
+			return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "%v", err)
+		}
+	}
+	if opts.AllowArgv {
+		if err := spec.CheckOperation("exec --allow-argv"); err != nil {
+			return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "%v", err)
+		}
 	}
 	if spec.Kind == source.KindLocal {
 		return runLocalExec(p, opts, spec)

@@ -30,7 +30,7 @@ func TestLocalOnlyInstallNeverCreatesCache(t *testing.T) {
 	if status.code != 0 {
 		t.Fatalf("status exit %d: %s", status.code, status.stderr)
 	}
-	for _, want := range []string{"source: local\n", "vault:", "(exists)", "key: keyring", "locked: no"} {
+	for _, want := range []string{"vault: local\n", "path:", "(exists)", "key: keyring", "locked: no"} {
 		if !strings.Contains(status.stdout, want) {
 			t.Fatalf("status output missing %q:\n%s", want, status.stdout)
 		}
@@ -56,7 +56,7 @@ func TestLocalOnlyInstallNeverCreatesCache(t *testing.T) {
 	if all.code != 0 {
 		t.Fatalf("status --all exit %d: %s", all.code, all.stderr)
 	}
-	for _, want := range []string{"source: local\n", "source: sync\n", "pairing: not paired"} {
+	for _, want := range []string{"vault: local\n", "vault: sync\n", "origin:", "pairing: not paired"} {
 		if !strings.Contains(all.stdout, want) {
 			t.Fatalf("status --all output missing %q:\n%s", want, all.stdout)
 		}
@@ -77,7 +77,10 @@ func TestHelpAndVersionAreSuccess(t *testing.T) {
 		{"get", "--help"}, {"set", "-h"}, {"import-env", "--help"}, {"delete", "--help"}, {"init", "--help"},
 		{"list", "--help"}, {"exec", "--help"}, {"status", "--help"},
 		{"lock", "--help"}, {"unlock", "--help"}, {"mcp", "--help"},
-		{"source", "add", "--help"},
+		{"vault", "add", "--help"},
+		{"vault", "list", "--help"},
+		{"remote", "login", "--help"},
+		{"remote", "logout", "--help"},
 	} {
 		r := localRun(t, env, "", args...)
 		if r.code != 0 {

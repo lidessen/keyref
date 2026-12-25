@@ -194,19 +194,10 @@ func TestRemoteStatus(t *testing.T) {
 	}
 	assertStatus := func(want string) {
 		t.Helper()
-		commands := []struct {
-			name string
-			run  func() int
-		}{
-			{"status --vault remote", func() int { return cmdStatus([]string{"--vault", "remote"}) }},
-			{"remote status", func() int { return cmdRemote([]string{"status"}) }},
-		}
-		for _, cmd := range commands {
-			code, out := remoteCommandOutput(t, cmd.run)
-			header := "source: remote\norigin: " + remoteTestOrigin + "\n"
-			if code != 0 || !strings.HasPrefix(out, header+want) {
-				t.Errorf("%s exit %d, stdout %q, want prefix %q", cmd.name, code, out, header+want)
-			}
+		code, out := remoteCommandOutput(t, func() int { return cmdStatus([]string{"--vault", "remote"}) })
+		header := "vault: remote\norigin: " + remoteTestOrigin + "\n"
+		if code != 0 || !strings.HasPrefix(out, header+want) {
+			t.Errorf("status --vault remote exit %d, stdout %q, want prefix %q", code, out, header+want)
 		}
 	}
 
@@ -247,7 +238,7 @@ func TestRemoteStatus(t *testing.T) {
 func TestRemoteStatusInvalidOriginAndFlags(t *testing.T) {
 	remoteTestPaths(t)
 	t.Setenv(config.EnvServer, "http://insecure.example")
-	code, out := remoteCommandOutput(t, func() int { return cmdRemote([]string{"status"}) })
+	code, out := remoteCommandOutput(t, func() int { return cmdStatus([]string{"--vault", "remote"}) })
 	if code != 1 || !strings.Contains(out, "origin: http://insecure.example (invalid)\n") {
 		t.Fatalf("invalid origin: exit %d, stdout %q", code, out)
 	}
@@ -261,18 +252,21 @@ func TestListRemoteSessionFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
 		local, signedIn, explicit bool
+		all                       bool
 		status                    int
 		wantCode                  int
 		wantMessage               string
+		expectRemote              bool
 	}{
-		{"expired mixed", true, true, false, 401, 0, "warning: remote session expired (run keyref remote login)"},
-		{"signed out mixed", true, false, false, 0, 0, "warning: remote not signed in (run keyref remote login)"},
-		{"expired explicit", true, true, true, 401, exitcode.SessionLocked, "sign in with keyref remote login"},
-		{"signed out explicit", true, false, true, 0, exitcode.SessionLocked, "sign in with keyref remote login"},
-		{"expired only", false, true, false, 401, exitcode.SessionLocked, "sign in with keyref remote login"},
-		{"signed out only", false, false, false, 0, exitcode.SessionLocked, "sign in with keyref remote login"},
-		{"server error mixed", true, true, false, 500, 1, "remote server returned HTTP 500"},
-		{"healthy mixed", true, true, false, 200, 0, ""},
+		{"default local only", true, true, false, false, 200, 0, "", false},
+		{"expired all", true, true, false, true, 401, 0, "warning: remote session expired (run keyref remote login)", true},
+		{"signed out all", true, false, false, true, 0, 0, "warning: remote not signed in (run keyref remote login)", false},
+		{"expired explicit", true, true, true, false, 401, exitcode.SessionLocked, "sign in with keyref remote login", true},
+		{"signed out explicit", true, false, true, false, 0, exitcode.SessionLocked, "sign in with keyref remote login", false},
+		{"expired only all", false, true, false, true, 401, exitcode.SessionLocked, "sign in with keyref remote login", true},
+		{"signed out only all", false, false, false, true, 0, exitcode.SessionLocked, "sign in with keyref remote login", false},
+		{"server error all", true, true, false, true, 500, 1, "remote server returned HTTP 500", true},
+		{"healthy all", true, true, false, true, 200, 0, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := remoteTestPaths(t)
@@ -293,7 +287,9 @@ func TestListRemoteSessionFallback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var remoteCalls atomic.Int32
 			mockRemoteTransport(t, func(w http.ResponseWriter, r *http.Request) {
+				remoteCalls.Add(1)
 				if !tc.signedIn || r.Method != http.MethodGet || r.URL.Path != remote.Path+"items" {
 					t.Fatalf("unexpected remote request: %s %s", r.Method, r.URL.Path)
 				}
@@ -303,6 +299,9 @@ func TestListRemoteSessionFallback(t *testing.T) {
 				}
 			})
 			args := []string{"--json"}
+			if tc.all {
+				args = append(args, "--all")
+			}
 			if tc.explicit {
 				args = append(args, "--vault", "remote")
 			}
@@ -330,12 +329,19 @@ func TestListRemoteSessionFallback(t *testing.T) {
 			} else if string(diagnostic) != "keyref: "+tc.wantMessage+"\n" {
 				t.Fatalf("stderr %q, want %q", diagnostic, tc.wantMessage)
 			}
+			if got := remoteCalls.Load() > 0; got != tc.expectRemote {
+				t.Fatalf("remote requested = %v, want %v", got, tc.expectRemote)
+			}
 			if code == 0 {
 				var entries []meta.Entry
 				if err := json.Unmarshal([]byte(out), &entries); err != nil {
 					t.Fatal(err)
 				}
-				if len(entries) != 1 || entries[0].Ref != "local-token" || entries[0].Vault != "local" {
+				if tc.local {
+					if len(entries) != 1 || entries[0].Ref != "local-token" || entries[0].Vault != "local" {
+						t.Fatalf("unexpected entries: %s", out)
+					}
+				} else if len(entries) != 0 {
 					t.Fatalf("unexpected entries: %s", out)
 				}
 			} else if out != "" {
@@ -382,7 +388,8 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 		args   []string
 		vaults []string
 	}{
-		{"auto", nil, []string{"local", "remote"}},
+		{"default local", nil, []string{"local"}},
+		{"all", []string{"--all"}, []string{"local", "remote"}},
 		{"local", []string{"--vault", "local"}, []string{"local"}},
 		{"remote", []string{"--vault", "remote"}, []string{"remote"}},
 	} {
@@ -397,7 +404,7 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 			}
 		})
 	}
-	code, out := remoteCommandOutput(t, func() int { return cmdList([]string{"--json"}) })
+	code, out := remoteCommandOutput(t, func() int { return cmdList([]string{"--json", "--all"}) })
 	entries := []meta.Entry{
 		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "secret", Vault: "local", Masked: mask, Sensitivity: "standard", Injectable: true},
 		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "secret", Vault: "remote", Masked: mask, Sensitivity: "standard", Injectable: true},
@@ -408,5 +415,88 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 	}
 	if code != 0 || out != string(want)+"\n" {
 		t.Fatalf("exit %d, output %q, want %q", code, out, want)
+	}
+}
+
+func TestRemoteGetRevealIsRejected(t *testing.T) {
+	isolatedEnv(t)
+	code, out, stderr := invokeDispatch(t, "get", "example", "--vault", "remote", "--reveal")
+	if code != 2 || out != "" || !strings.Contains(stderr, "local vaults") {
+		t.Fatalf("remote reveal: exit %d stdout %q stderr %q", code, out, stderr)
+	}
+}
+
+func TestRemoteExecRejectsUnsupportedInjectionModes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		want    int
+		message string
+	}{
+		{
+			name:    "stdin-login",
+			args:    []string{"exec", "--dry-run", "--vault", "remote", "--stdin-login", "login", "--", "/bin/true"},
+			want:    exitcode.PolicyRejection,
+			message: "--stdin-login is not supported for source \"remote\"",
+		},
+		{
+			name:    "ssh",
+			args:    []string{"exec", "--dry-run", "--vault", "remote", "--ssh", "prod", "--", "/bin/true"},
+			want:    2,
+			message: "SSH credentials are supported on local vaults",
+		},
+		{
+			name:    "reply",
+			args:    []string{"exec", "--dry-run", "--vault", "remote", "--pty", "--reply", "Password:=item", "--", "/bin/true"},
+			want:    exitcode.PolicyRejection,
+			message: "--reply is not supported for source \"remote\"",
+		},
+		{
+			name:    "allow-argv",
+			args:    []string{"exec", "--dry-run", "--vault", "remote", "--allow-argv", "--env", "K=item", "--", "/bin/true"},
+			want:    exitcode.PolicyRejection,
+			message: "--allow-argv is not supported for source \"remote\"",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatedEnv(t)
+			code, out, stderr := invokeDispatch(t, tc.args...)
+			if code != tc.want || out != "" || !strings.Contains(stderr, tc.message) {
+				t.Fatalf("exit %d stdout %q stderr %q; want exit %d containing %q", code, out, stderr, tc.want, tc.message)
+			}
+		})
+	}
+}
+
+func TestRemoteLogoutClearsSession(t *testing.T) {
+	p := remoteTestPaths(t)
+	if err := config.SetOrigin(p, remoteTestOrigin); err != nil {
+		t.Fatal(err)
+	}
+	session := remote.Session{Token: strings.Repeat("ab", 32), VaultKey: make([]byte, 32)}
+	raw, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks := secretStore()
+	slot := remoteTestOrigin + "|" + p.Dir
+	if err := ks.Set(remoteKeyringService, slot, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	deleted := false
+	mockRemoteTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == remote.Path+"session" {
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	code, out, stderr := invokeDispatch(t, "remote", "logout")
+	if code != 0 || out != "Logged out of remote\n" || stderr != "" || !deleted {
+		t.Fatalf("logout: exit %d stdout %q stderr %q deleted=%v", code, out, stderr, deleted)
+	}
+	if _, err := ks.Get(remoteKeyringService, slot); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("logout left the keyring session: %v", err)
 	}
 }

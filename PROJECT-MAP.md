@@ -66,9 +66,9 @@
 | --- | --- | --- | --- |
 | `keyref init` / `set <ref>` / `delete <ref>` | 本地创建与写入，set 从 stdin 收值并写条目策略 | 可用 | [CLI](cli/README.md) |
 | `keyref import-env --file PATH --map NAME=REF` | 显式选择本地变量，整批写入并保留已有策略 | 可用 | [CLI](cli/README.md#importing-selected-environment-variables) |
-| `keyref list` / `get <ref>` | local/sync 的加密 meta 与掩码；list 支持 remote，get 使用 `keyref remote get`；local reveal 需控制终端确认 | 可用 | [设计 §17](docs/design.md) |
+| `keyref list` / `get <ref>` | local/sync/remote 的加密 meta 与掩码；list 默认当前 vault、`--all` 跨库；reveal 仅限 local 并需控制终端确认 | 可用 | [设计 §17](docs/design.md) |
 | `keyref exec --env NAME=REF -- <argv>` | 环境注入；另支持 stdin、fd、pty；捕获输出脱敏 | 可用 | [CLI](cli/README.md)、[e2e](cli/e2e/) |
-| `keyref source list\|default\|add\|remove` | 配置凭据来源 | 可用 | [CLI](cli/README.md) |
+| `keyref vault list\|default\|add\|remove` | 配置凭据 vault | 可用 | [CLI](cli/README.md) |
 | `keyref pair` / `session` / `sync` / `status` | 配对、会话、同步与状态；owner app 缺位，冻结 | 冻结 | [CLI](cli/README.md) |
 | `keyref lock` / `unlock` | 本机阻止或恢复解包 | 可用 | [CLI](cli/README.md) |
 | `keyref mcp [--vault NAME]` | stdio list/get/exec；启动时固定 local 或 sync source，remote 暂不支持 | 可用 | [设计 §17.5](docs/design.md)、[e2e](cli/e2e/mcp_local_test.go) |

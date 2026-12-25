@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
 	"github.com/lidessen/keyref/proto/remote"
 )
@@ -130,5 +131,37 @@ func TestTransferEntryRoundTrip(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTransferDefaultUsesEffectiveLocalVault(t *testing.T) {
+	p := remoteTestPaths(t)
+	t.Setenv(source.EnvVault, "")
+	if _, err := source.Add(p, "work", filepath.Join(p.Dir, "work.db")); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := transferLocalVault(p, "from", "", false)
+	if err != nil || spec.Name != source.LocalName || spec.Kind != source.KindLocal {
+		t.Fatalf("default transfer vault = (%+v, %v), want local", spec, err)
+	}
+	if err := source.SetDefault(p, "work"); err != nil {
+		t.Fatal(err)
+	}
+	spec, err = transferLocalVault(p, "from", "", false)
+	if err != nil || spec.Name != "work" || spec.Kind != source.KindLocal {
+		t.Fatalf("saved-default transfer vault = (%+v, %v), want work", spec, err)
+	}
+	spec, err = transferLocalVault(p, "from", "local", true)
+	if err != nil || spec.Name != source.LocalName {
+		t.Fatalf("explicit transfer vault = (%+v, %v), want local", spec, err)
+	}
+	t.Setenv(source.EnvVault, "local")
+	spec, err = transferLocalVault(p, "from", "", false)
+	if err != nil || spec.Name != source.LocalName {
+		t.Fatalf("KEYREF_VAULT transfer vault = (%+v, %v), want local", spec, err)
+	}
+	t.Setenv(source.EnvVault, source.RemoteName)
+	if _, err := transferLocalVault(p, "from", "", false); err == nil {
+		t.Fatal("expected remote effective vault to fail local check")
 	}
 }

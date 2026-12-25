@@ -149,18 +149,12 @@ func writableSource(p config.Paths, override string) (source.Spec, *remoteClient
 	}
 }
 
-func listSources(p config.Paths, override string, jsonOut bool, filter listFilter) int {
+func listSources(p config.Paths, override string, all, jsonOut bool, filter listFilter) int {
 	var specs []source.Spec
 	var c *remoteClient
 	var err error
 	var remoteWarning string
-	sel, err := source.ResolveSelection(p, override)
-	if err != nil {
-		return fatalf(1, "%v", err)
-	}
-	spec := sel.Spec
-	selected := sel.Explicit || sel.SavedDefault
-	if !selected {
+	if all {
 		specs, err = activeDiskSources(p, true)
 		if err == nil {
 			c, err = activeRemote(p)
@@ -173,6 +167,11 @@ func listSources(p config.Paths, override string, jsonOut bool, filter listFilte
 			}
 		}
 	} else {
+		sel, err := source.ResolveSelection(p, override)
+		if err != nil {
+			return fatalf(1, "%v", err)
+		}
+		spec := sel.Spec
 		if err := spec.CheckOperation("list"); err != nil {
 			return fatalf(1, "%v", err)
 		}
@@ -198,7 +197,7 @@ func listSources(p config.Paths, override string, jsonOut bool, filter listFilte
 		defer stop()
 		metas, err := c.listMetadata(ctx)
 		if err != nil {
-			if selected || len(specs) == 0 || !remoteSessionExpired(err) {
+			if !all || len(specs) == 0 || !remoteSessionExpired(err) {
 				return remoteFail(err)
 			}
 			remoteWarning = "remote session expired (run keyref remote login)"
@@ -208,6 +207,9 @@ func listSources(p config.Paths, override string, jsonOut bool, filter listFilte
 		}
 	}
 	for _, spec := range specs {
+		if err := spec.CheckOperation("list"); err != nil {
+			return fatalf(1, "%v", err)
+		}
 		var rows []meta.Entry
 		var code int
 		if spec.Kind == source.KindLocal {
