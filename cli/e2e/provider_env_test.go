@@ -33,7 +33,7 @@ func TestProviderEnvironmentContract(t *testing.T) {
 	}{
 		{"missing-ref", 11},
 		{"locked", 12},
-		{"blocked-command", 10},
+		{"disallowed-host", 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			providerContractCase(t, "JEV_API_KEY", tc.name, tc.code)
@@ -65,7 +65,11 @@ func providerContractCase(t *testing.T, envName, scenario string, wantCode int) 
 		t.Fatalf("fixture initialization exit %d", initialized.code)
 	}
 	assertProviderValueAbsent(t, value, initialized.stdout, initialized.stderr)
-	stored := localRun(t, env, value, "set", ref, "--vault", "local")
+	setArgs := []string{"set", ref, "--vault", "local"}
+	if scenario == "disallowed-host" {
+		setArgs = append(setArgs, "--allow-host", "provider.example.com")
+	}
+	stored := localRun(t, env, value, setArgs...)
 	if stored.code != 0 {
 		t.Fatalf("fixture set exit %d", stored.code)
 	}
@@ -102,15 +106,15 @@ func providerContractCase(t *testing.T, envName, scenario string, wantCode int) 
 		selected = "missing-provider"
 	}
 	argv := []string{helperBin, "provider-env", server.URL, envName, marker}
-	if scenario == "blocked-command" {
-		argv = []string{"/bin/sh", "-c", "exit 99"}
-	}
 	args := []string{"exec", "--vault", "local", "--env", envName + "=" + selected,
 		"--pass", "XDG_CONFIG_HOME", "--pass", "NEOWIND_STATE_DIR", "--"}
 	r := localRun(t, env, "", append(args, argv...)...)
 	assertProviderValueAbsent(t, value, r.stdout, r.stderr)
 	if r.code != wantCode {
 		t.Fatalf("provider exec exit %d, want %d", r.code, wantCode)
+	}
+	if scenario == "disallowed-host" && !strings.Contains(r.stderr, "allowedHosts") {
+		t.Fatal("provider exec did not report the host policy rejection")
 	}
 	if wantCode == 0 {
 		if requests.Load() != 1 || authenticated.Load() != 1 {

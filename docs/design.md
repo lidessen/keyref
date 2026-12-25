@@ -6,7 +6,9 @@
 
 v0.10：按 2026-11-13 的 lib + CLI review 重写 §17，面向「作为库集成」与「agent 在本机直接用 CLI」两条路径。本地库的每一行多一份加密的 meta（ref、掩码、策略），因此 local source 也有 `list`，`get` 不再解密 secret，条目可以带自己的 `allowCommands`；`set` 默认去掉一个末尾换行（`--raw` 保留）；`get --reveal` 必须在控制终端上确认；密钥环条目绑定到库本身而不是 source 名；`keyref mcp` 跟随选中的 source。新增 §17.6（local source 挡什么）、§17.7（Go 库的边界）、§17.8（命令面细则）、§17.9（实现状态）。§7.4 的脱敏增加「去掉首尾空白后的值」这一组匹配。§16 改两条、加三条。**本版是规格先行**，尚未实现的部分列在 §17.9。
 
-v0.9：新增 §17「统一命令面与 source」——CLI 只有一套命令，后端由 source 决定：`local`（本机离线库，默认）与 `sync`（已配对的 iOS 库，CLI 只读）；`keyref local` 子命令取消。选源顺序为 `--source` > `KEYREF_SOURCE` > 配置的默认 > `local`；本地主密钥放操作系统密钥环，`KEYREF_LOCAL_MASTER`（32 随机字节的 base64）为无头环境的覆盖项。`get --reveal` 是 §16「没有 reveal 路径」在 local source 上的唯一例外：只有 local 接受它，sync 拒绝。§16 相应补一条不变量。
+CLI 当前合同见 §12.2、§17 和 §18。命令共用 vault 选择与机器可读输出约定。
+
+v0.9：新增 §17「统一命令面与 source」，将本机离线库与已配对库纳入同一套命令。本地主密钥放在操作系统密钥环，`KEYREF_LOCAL_MASTER` 用于无头环境。§16 增加本地库显式 reveal 的例外。
 
 v0.8：新增 §14「短信验证码采集」——多台 Android 以 `source` 设备上传端到端加密的验证码消息，owner 在 iOS 收件箱查看，agent 经审批一次性消费 `sms:<message_id>`；消息 24 小时过期即焚，通知复用 §8.3 的 APNs 管道。可选地，owner 可把消息消费的 decision 签署权委托给 `decider` 设备（例如本地部署的 JEV 模型决策复核服务），委托策略由 owner 签名、只能缩小不能扩大（§14.8）。原「开放问题」「实现时保持不变的约束」顺延为 §15、§16。
 
@@ -681,7 +683,7 @@ osascript socat
 
 embed 的密钥卫生随宿主语言：Go 库现成（proto 模块），GC 残余按 §12.2 的既有立场记录；其他语言按 §9.2 的跨语言测试向量移植。proxy 的适用面是「base URL 可配置的工具」，代理只实现它认识的协议形状（HTTP 头注入这类）；env 注入的内容从秘密变成了「指向持有者的指针」，注入机制不变。
 
-`keyref mcp` 与 CLI 语义同构：exec 工具的参数是 `ref`（argv 占位符、env 绑定表、stdin ref），MCP server 进程收到调用后走与 CLI 完全相同的策略检查、spawn、注入与脱敏，返回脱敏输出。MCP 不注入 harness 的环境，`mcpServers` 配置里没有任何秘密——server 本身就是一台已配对的 CLI 设备，密钥按需从缓存与密钥环解出。
+`keyref mcp` 的 exec 工具接受 argv 占位符、env 绑定表、`stdin_ref` 和本地 `ssh_ref`。MCP 与 CLI 共用策略检查、spawn、注入和脱敏，结果以紧凑 JSON 返回（§17.5）。MCP 进程在选定的 local 或 sync 库中按需取值；harness 配置只需指定 MCP 的启动命令与库。
 
 **永远不做的**：harness 拿到明文再塞给别的工具的参数（秘密进上下文，A3 失守）；MCP 工具返回明文；把秘密写进 harness 的工具配置文件。秘密一旦进了 harness 的上下文或配置，就回到 B1/B2 的世界——keyref 的一切保证只覆盖它自己的注入点。
 
@@ -1187,21 +1189,20 @@ Go，和服务器同一门语言。这是对早期「CLI 用 Rust」决定的显
 - 残余风险：任何经过普通堆的中间产物（错误信息拼接、日志格式化）无法彻底清零。这归入 B1/B2 的既有边界——同一台主机上的用户态经纪人在被完全控制的前提下本来就没有保密能力，这里只是把「缩小内存残片」从语言保证降级为纪律。
 - 进程模型用 `os/exec` 加 `SysProcAttr` 直启（fork+exec），环境块与 fd 精确可控，不经过 shell。发布物是单文件二进制。
 
-机器可读输出用英文，避免模型还要处理本地化表头。
+机器可读输出用英文。支持 `--json` 的命令统一使用紧凑 JSON，字段名采用 snake_case。交互登录和 CLI 的流式 `exec` 有各自的输出合同。用 `keyref help COMMAND...` 查看具体命令的选项。
 
 `keyref list` 的文本形式：
 
 ```text
-REF          NAME                TYPE     MASKED
-openai-prod  OpenAI production   api_key  sk-****abcd
-wifi-home    Home Wi-Fi          password ***
+VAULT  REF          TYPE    MASKED
+local  openai-prod  secret  sk-****abcd
 ```
 
-`keyref list --json` 的每个对象只有 `ref`、`name`、`description`、`type`、`masked`、`sensitivity`、`injectable`。`masked` 来自 meta，这条命令不解密 secret。没有 `value` 字段。测试夹具要断言 stdout 和 stderr 都不包含夹具明文及其 base64 / hex。
+`keyref list --json` 返回元数据数组，每项带 `vault`、`ref`、`type`、`masked` 等字段。`keyref get REF --json` 返回单项元数据。掩码来自 meta，输出没有 `value` 字段。测试夹具要断言 stdout 和 stderr 都不包含夹具明文及其 base64 / hex。
 
-`keyref get openai-prod` 打印同一组字段。未知 `ref` 退出 `11`，输出里看不出这个保险库里还有哪些别的 `ref`（避免把「猜 ref」变成枚举；不过 `list` 本身会列出已授予的全部 `ref`，所以这只影响没有 view 授权的条目）。
+数据命令通过 `--vault NAME` 选库。`list` 默认查一个库，`list --all` 跨可用库，`list` 和 `set` 的条目类型为 `secret`、`login`、`ssh`。库配置通过 `keyref vault list|default|add|remove` 管理。`remote` 只提供 `login` 和 `logout`。配对库对 CLI 只读，创建、修改、删除和轮换由 owner 执行。`get --reveal` 仅限本地库，并要求控制终端确认（§17.4）。
 
-命令一览（§17 的统一命令面）：`pair`（`--kind cli|decider`）、`session`、`sync`、`status`、`lock`、`unlock`、`server [set <origin>]`、`vault`；数据命令 `list`（两个 source 都支持；本地库的 ref 单向存储，能列出是因为每行带加密 meta）、`get [--json] [--reveal]`、`exec`、`mcp`；本地库的 `init`、`set`、`delete`（同为这一套命令面，`--vault` 选库）。配对库对 CLI 只读：创建、修改、删除、轮换都在 iOS 上。`--reveal` 只对本地 source 存在（§17.4），配对库拒绝它。**没有 `sms` 子命令**：`sms:<message_id>` 是 `exec` 注入位置里的引用（§14.5），短信正文只在 iOS 收件箱和审批单上出现。`status` 额外报告每条 `use` 授予的剩余有效期，7 天内到期的在 stderr 警告（§8.4）。（`decider run` 是决策器部署的入口，见 §14.8。）
+`pair`、`session`、`sync` 管理配对库。`status` 在配对库中报告授予有效期（§8.4）。`sms:<message_id>` 是 `exec` 的注入引用，短信正文只在 owner 的收件箱和审批单上出现（§14.5）。决策器入口为 `decider run`（§14.8）。
 
 `keyref server` 打印当前 origin。`keyref server set https://keys.example.com` 修改它，配置写在 `0700` 目录里。环境变量 `KEYREF_SERVER` 可以覆盖配置，方便 agent 的安装脚本指向自托管。未设置时使用编译进去的官方托管地址。`pair` 打出来的二维码必须带上当时的 origin。
 
@@ -1394,7 +1395,7 @@ A8、B9 两行已并入 §4。残余面在这里写明：被攻破的采集设�
 - 服务器进程、日志、错误响应和分析里不出现解开的秘密，也不出现用户的名称和 `ref`。`ref` 出现在已解锁客户端的 `list` 输出里，这是 agent 能引用条目的前提；它不出现在服务器能读的列里。
 - 自托管二进制不打电话回家，不校验付费许可。官方托管必须打开配额；不能以「先不限额」的方式公开注册。
 - 客户端把任何服务器 URL 都当成不可信的存储。官方托管不因为是我们在运行就少做一层加密。
-- `list` 和 `get` 不解密 secret。掩码用 meta 里已经算好的 `masked`。两种 source 都一样：本地库的掩码在 `set` 时算好，放进该行的加密 meta（§17.4）。
+- `list` 和 `get` 不解密 secret。掩码用 meta 里已经算好的 `masked`。本地库的掩码在 `set` 时算好，放进该行的加密 meta（§17.4）。
 - 不增加 `keyref get --reveal`、环境变量开关或调试 flag 来打印明文。需要明文的是子进程，不是父进程的 stdout。
 - 上一条的唯一例外是 local source 的 `keyref get <ref> --reveal`（§17.4）：它必须显式点名、只对 local 有效、只写原始字节、不带任何其他输出，并且必须先在控制终端（`/dev/tty`）上得到人的确认——没有控制终端就拒绝，不提供跳过确认的 flag 或环境变量；sync source 一律拒绝，MCP 没有 reveal。
 - `keyref init` 不覆盖已有的密钥环条目；本地主密钥的条目绑定到库自身的 id，而不是 source 名（§17.4）。
@@ -1427,32 +1428,23 @@ v0.10 按 2026-11-13 的 lib + CLI review 重写了本节。**本节是规格先
 
 ### 17.1 问题
 
-CLI 原本只有一套命令，全部对着已配对的 iOS 库（`pair` / `session` / `sync` / `list` / `get` / `exec` …），另有一个孤立的 `keyref local init|set|delete` 子命令管本机离线库。两套命令面意味着两套帮助、两套退出码、两套心智模型，而本机离线库这条路径其实更基础：它不需要手机、不需要服务器、不需要审批。
+离线本地库、GitHub 账号库和配对库共用一套数据命令。各库的能力取决于库类型，主要区别在写入权限、注入方式和确认机制。代码里的 source 指凭据来源；§14 的 `kind = source` 指短信采集设备。
 
-决定：**只有一套命令面**，后端由 **source** 决定。没有 `keyref local` 子命令。
+### 17.2 内置 vault
 
-v0.9 落地之后，这句话只在名义上成立：`list` 只有 sync 有，`mcp` 只对 sync，`get` 在两边的输出形状不同。v0.10 把差异收敛到「谁能写」和「有没有审批」这两件真正不同的事上，其余命令在两个 source 上行为一致。
-
-用词：本节的 source 是**凭据来源**（CLI 读哪个库）。§14 的 `kind = source` 设备是**短信采集设备**，同词不同义；文档和代码注释里后者一律写「采集设备」或 `source device`，不单用 source。
-
-### 17.2 内置 source
-
-| source | 类型 | `list` / `get` / `exec` | `set` / `delete` | 说明 |
+| vault | 类型 | `list` / `get` / `exec` | `set` / `delete` | 说明 |
 | --- | --- | --- | --- | --- |
-| `local` | 本机离线库 | 是 | 是 | `<data dir>/local.db`，SQLite；没有授予、没有审批、没有远程审计 |
-| `sync` | 已配对的 iOS 库 | 是 | 否 | CLI 不能创建、修改或删除条目（§2.1 编辑权） |
-
-`local` 是**默认** source：一条新的安装，`keyref set` 直接就是本机库。
+| `local` | 本机离线库 | 是 | 是 | `<data dir>/local.db`，SQLite |
+| `remote` | GitHub 账号库 | 登录后 | 登录后 | 服务器持有库密钥，注入先在控制终端确认（§18） |
+| `sync` | 已配对的 owner 库 | 是 | 否 | owner app 暂缓，配对路径冻结 |
 
 ### 17.3 选源顺序
 
-`--vault NAME` > `KEYREF_SOURCE` > 配置的默认（`<data dir>/sources.json`）> `local`。
+`--vault NAME` > `KEYREF_VAULT` > 已保存的默认库（`<data dir>/sources.json`）> 旧配对目录推断为 `sync` > `local`。旧配对检测只读。成功配对会把默认库保存为 `sync`。
 
-`keyref vault list|default|add|remove` 管理这套配置：`add` 注册另一个本地库（`--path` 必须是绝对路径），`remove` 只删配置、不删文件，也不删密钥环条目。
+`keyref vault list` 显示注册项和有效默认库。`keyref vault default [NAME]` 查询或设置默认库。`keyref vault add NAME [--path /absolute/vault.db]` 注册本地库，再用 `keyref init --vault NAME` 创建库。`keyref vault remove NAME` 删除注册，保留库文件和密钥环条目。
 
-升级兼容：已经配对过的数据目录在没有 `sources.json` 时，第一次运行把默认 source 记成 `sync`——升级不能让老用户原本能用的命令落到一个空库上。`keyref pair` 成功也把默认 source 设为 `sync`（配对意味着这台 CLI 由 iOS 库支撑）。`keyref vault default local` 切回来。
-
-`sources.json` 用「写临时文件再 rename」的方式替换，读—改—写的路径串行化；并发的 keyref 命令不能读到半个文件。
+没有显式选库或保存默认库时，`set` 使用唯一可写的可用库；有多个时要求选库。`sources.json` 用「写临时文件再 rename」的方式替换，读—改—写的路径串行化。
 
 ### 17.4 本地库
 
@@ -1484,7 +1476,7 @@ v0.9 落地之后，这句话只在名义上成立：`list` 只有 sync 有，`m
 
 meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id` 与行 id），两份密文不能互换。文件仍然不泄漏 ref 和掩码——没有主密钥什么都读不出来；持钥者则可以枚举。v0.9 的「ref 单向存、所以没有 `list`」是把「文件不泄漏名字」和「持钥者也不能列」混在了一起，后者不是需求，而且让 agent 无从发现有哪些 ref 可用。
 
-已有存量库按两步迁移：打开时在写事务内检查并补 nullable `meta` 列，支持多个进程同时首开。旧格式只保存 ref 的 HMAC，解开 secret 也不能恢复 ref，因此不能在打开时枚举并回填所有行。`Stat(ref)` / 默认 `get` 只返回保守掩码 `***`，库接口以 `Incomplete = true` 标识大小和原写入时间未知（均为 0），不写行、不解 secret。首次按有效 ref 调用 `Use`（CLI 的 `exec` 取值路径）时，在已授权解密之后补写准确掩码和大小；原写入时间无法恢复，继续为 0。回填在同一事务内核对旧 secret/meta 密文并计入写入上限，不能覆盖并发替换或复活已删除行；失败则不给回调交付明文。`list` 在回填或 `set` 替换前省略没有 meta 的行。早期版本已保存的 bytes 0 降级 meta 同样标为 `Incomplete`，在 `Use` 时修复；旧 ref 不符合新语法时仍可按原 ref 使用，但需以合法 ref 重新 `set` 才能进入新列表。
+已有存量库按两步迁移：可写打开时在写事务内检查并补 nullable `meta` 列，支持多个进程同时首开。旧格式只保存 ref 的 HMAC，解开 secret 也不能恢复 ref，因此不能在打开时枚举并回填所有行。`Stat(ref)` / 默认 `get` 只返回保守掩码 `***`，库接口以 `Incomplete = true` 标识大小和原写入时间未知（均为 0），不写行、不解 secret。首次按有效 ref 调用 `Use`（CLI 的 `exec` 取值路径）时，在已授权解密之后补写准确掩码和大小；原写入时间无法恢复，继续为 0。回填在同一事务内核对旧 secret/meta 密文并计入写入上限，不能覆盖并发替换或复活已删除行；失败则不给回调交付明文。`list` 在回填或 `set` 替换前省略没有 meta 的行。早期版本已保存的 bytes 0 降级 meta 同样标为 `Incomplete`，在 `Use` 时修复；旧 ref 不符合新语法时仍可按原 ref 使用，但需以合法 ref 重新 `set` 才能进入新列表。
 
 **ref。** 语法与 §6.1 相同：`^[a-z][a-z0-9-]{0,62}[a-z0-9]$` 或单字符 `[a-z]`。`sms:` 前缀、空白、`=`、花括号都不是合法的本地 ref。
 
@@ -1492,12 +1484,12 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 - 默认去掉**一个**末尾换行（`\n` 或 `\r\n`）：`echo "$TOKEN" | keyref set tok` 存下的是 token 本身。`--raw` 原样保存每一个字节。v0.9 的「含末尾换行原样存」会把换行带进 `Authorization` 头，并且让 §7.4 的整串匹配对 trim 过的回显失效。
 - stdin 是终端时，不回显地读一行，而不是读到 EOF。
-- 输出说明是新建还是替换：`created "tok"` / `replaced "tok"`。
+- 成功回执带 vault 和 ref，如 `Set local/tok`。
 - 值短于 8 字节时在 stderr 警告：§7.4 对短值的误伤和漏检都更严重（1 字节的值会把输出里所有同样的字节替换掉）。
 - `--description TEXT` 与 `--allow-host HOST`（可重复）写进这一行的 meta。掩码按 §6.1 的规则在这时算好。
 - **策略只能随一次 `set` 写入**，也就是随一个新的秘密值。没有「只改策略、不换值」的命令：不知道秘密值的调用方（比如 agent）没法在保留秘密的同时放宽它的策略。
 
-**`list` / `get`。** 只解 meta，不碰 secret（§16）。输出字段与 sync 完全相同——`ref`、`name`、`description`、`type`、`masked`、`sensitivity`、`injectable`——本地条目的 `name` 等于 `ref`，`type` 是 `local`，`sensitivity` 是 `standard`，`injectable` 是 `true`。agent 只需要认一种形状。
+**`list` / `get`。** 只解 meta，不碰 secret（§16）。三种库共用元数据结构，包含 `vault`、`ref`、`type` 和 `masked` 等字段。`type` 表示凭据类型，本地普通值为 `secret`，登录条目为 `login`，SSH 条目为 `ssh`。
 
 **`rename <old-ref> <new-ref> [--vault NAME]`。** 在一个本地库的写事务中移动条目。新 ref 必须合法且未占用。由于两份密文的 AAD 都绑定行 id，库用新 id 重新加密条目值与 meta，并保留登录元数据、原更新时间和执行策略。旧格式缺失的 meta 会在新 ref 下补齐，未知的旧更新时间继续为零。成功消耗一次写入额度并返回两个 ref。目标冲突和事务回滚会保留原条目。
 
@@ -1518,9 +1510,9 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 ### 17.5 MCP
 
-`keyref mcp [--vault NAME]` 按 §17.3 在启动时选定一个 source，整个会话不变。三个工具（list / get / exec）在两个 source 上都存在、形状相同（§17.4），所以 v0.9 的「MCP 始终对着 sync」不再需要。选中 `sync` 时它仍然是「一台已配对的 CLI 设备」（§7.8）。
+`keyref mcp [--vault NAME]` 启动时选定一个 local 或 sync vault，并在会话中固定库及路径。三个工具为 `list`、`get`、`exec`。
 
-工具调用期间产生的每一条消息都进这次调用的结果，不写进程的 stderr：MCP 客户端看不到 server 的 stderr，只拿到一个退出码等于没有报错。
+工具结果的文本内容承载紧凑 JSON。`exec` 返回 `exit_code`、`stdout` 和 `stderr`，其中包含脱敏的捕获输出和执行诊断。工具错误可返回 `exit_code` 与 `message`。
 
 ### 17.6 local source 挡什么，不挡什么
 
@@ -1545,9 +1537,9 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 ### 17.8 命令面细则
 
-- **`status`** 按 source 报告。local：库文件是否存在、主密钥来自密钥环还是 `KEYREF_LOCAL_MASTER`、是否上锁。sync：服务器、配对、会话、授予有效期。只报告选中的 source；`--all` 报告全部。
-- **只读命令不创建文件。** `status`、`list`、`get` 不创建 `cache.sqlite`；只用本地 source 的安装里不出现这个文件。`keyref lock` 的标志是数据目录里的独立状态，不放在 sync 的缓存库里——本地 source 不依赖 sync 的任何文件。
-- **帮助与版本。** 显式的 `-h` / `--help` 把帮助写到 stdout、退出 `0`。`keyref --version` 打印版本；MCP 的 `serverInfo.version` 用同一个值。
+- **`status`** 默认报告选中的库，`--all` 报告全部。文本首行为 `vault:`，local 的文件行用 `path:`。local 报告主密钥来源和锁状态，sync 报告配对、会话和授予，remote 报告服务地址和会话。
+- **只读操作零本地写入。** `status`、`doctor`、`list`、普通 `get`、vault 查询和 dry run 不创建或修改本地状态文件，不写密钥环，也不触发 SQLite schema 迁移。`keyref lock` 的标志是数据目录里的独立状态。
+- **帮助与版本。** `keyref help COMMAND...`、`-h` 和 `--help` 将帮助写到 stdout，成功退出 `0`。`keyref --version` 与 MCP 的 `serverInfo.version` 使用同一个版本值。
 - **退出码。** 用法错误（未知 flag、缺参数）是 `2`；§7.6 的码只用于它表里写的含义。代码里只用 `exitcode` 包的常量，不写数字。
 
 ### 17.9 实现状态
@@ -1573,8 +1565,7 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 ## 18. GitHub 账号远程库
 
-GitHub 账号远程库是显式启用的独立模式，入口为 `keyref remote` 和
-`/v1/remote/`。其信任边界允许 Server 托管密钥。Server 用部署环境中
+GitHub 账号远程库是显式启用的独立模式，CLI 用 `keyref remote login` 和 `keyref remote logout` 管理会话，凭据操作通过通用命令配合 `--vault remote` 完成。服务端 API 位于 `/v1/remote/`。其信任边界允许 Server 托管密钥。Server 用部署环境中
 的包装密钥加密每个账号独立生成的库密钥，GitHub 设备授权成功后经 HTTPS
 将库密钥和限时会话交给 CLI。Server 运维者有能力解密该库。§16 中服务端
 无法解密的约束继续适用于设备配对同步库。

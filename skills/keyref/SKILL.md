@@ -29,7 +29,9 @@ and redacts matching values from captured stdout and stderr.
 | Unencrypted SSH private key | `ssh` | `keyref set prod --type ssh --auth key --host prod.example.com --username deploy --key-file ~/.ssh/id_ed25519` |
 
 Create a local vault with `keyref init`. Use a local vault for login and SSH
-storage. Add `--vault NAME` when several writable vaults exist. An encrypted
+storage. Select a vault with `--vault NAME` or `KEYREF_VAULT`. Use
+`keyref vault list` to check names and `keyref vault default [NAME]` to show
+or set the default. An encrypted
 SSH key prompts for its passphrase on the controlling terminal. Add `--port`
 for a nondefault SSH port.
 
@@ -42,14 +44,23 @@ optional. Use `--expect-command CMD` to record an expected local consumer.
 ```sh
 keyref list --type login --url example.com
 keyref list --type ssh --vault local
-keyref list --type local
-keyref get acme --format json --vault local
+keyref list --all --type secret --json
+keyref get acme --json --vault local
 ```
 
-Use the ref and source from list output. The type reported for a plain local
-secret is `local`, while the storage flag is `--type secret`. Use a URL or
-hostname to find an entry for the intended service. Get shows masked
-metadata by default.
+Use the ref and vault from list output. List searches one selected vault by
+default. Use `--all` to search across available vaults and
+`--type secret|login|ssh` to filter by credential type. Use a URL or hostname
+to find an entry for the intended service. List and masked get make no local
+state writes. Commands with `--json` return compact JSON with snake_case keys.
+
+Use `keyref vault add NAME` to register another local vault and
+`keyref init --vault NAME` to create it. `keyref vault remove NAME` removes
+the registration and leaves the data file intact. For the account vault,
+`keyref remote login` and `keyref remote logout` manage the session. Use the
+shared data commands with `--vault remote`. Reveal requires a local vault and
+human confirmation on the controlling terminal. Agents must keep using
+masked get and injection.
 
 ## Inject credentials into trusted consumers
 
@@ -87,4 +98,8 @@ field, and `ssh_ref` for an SSH item via an ephemeral ssh-agent or askpass.
 Argv placeholders such as `{{keyref:acme.password}}` require `allow_argv`
 and an item policy that permits argv injection.
 
-Run `keyref <command> --help` for flags and examples.
+MCP serves a local or paired sync vault. Parse the compact JSON in the
+result's text content for `exit_code`, `stdout`, and `stderr`. Tool errors
+can return `exit_code` and `message`.
+
+Run `keyref help COMMAND...` for flags and examples.

@@ -873,7 +873,11 @@ func testEndToEnd(t *testing.T) {
 	owner := newOwner(t, vaultID)
 	owner.createVault(t)
 	owner.session(t)
-	owner.putItem(t, itemOpenAI, "openai-prod", "sk-****abcd", fxSecret)
+	owner.putItemPolicy(t, itemOpenAI, "openai-prod", "sk-****abcd", fxSecret, map[string]any{
+		"sensitivity":  "standard",
+		"allowedHosts": []string{"api.example.com"},
+		"allowArgv":    false,
+	})
 
 	// Pair: the CLI registers and polls; the owner completes.
 	pp := startPair(t)
@@ -957,29 +961,18 @@ func testEndToEnd(t *testing.T) {
 		t.Fatalf("exec unknown ref exit %d, want 11 (%s)", r.code, r.stderr)
 	}
 
-	// Policy rejections → exit 10, the child never starts.
-	for _, argv := range [][]string{
-		{"echo", "hi"},
-		{"env"},
-		{"sh", "-c", "echo hi"},
+	// Both policies reject before starting the child and emit a denied audit.
+	for _, tc := range []struct {
+		args       []string
+		diagnostic string
+	}{
+		{[]string{"exec", "--env", "K=openai-prod", "--", helperBin, "https://other.example.com"}, "allowedHosts"},
+		{[]string{"exec", "--allow-argv", "--", helperBin, "{{keyref:openai-prod}}"}, "allowArgv"},
 	} {
-		args := append([]string{"exec", "--env", "K=openai-prod", "--"}, argv...)
-		r := runCLI(t, args...)
-		if r.code != 10 {
-			t.Fatalf("exec %v exit %d, want 10 (%s)", argv, r.code, r.stderr)
+		r := runCLI(t, tc.args...)
+		if r.code != 10 || r.stdout != "" || !strings.Contains(r.stderr, tc.diagnostic) {
+			t.Fatalf("exec %v exit %d, stdout %q, stderr %q", tc.args, r.code, r.stdout, r.stderr)
 		}
-		if strings.Contains(r.stdout, "hi") {
-			t.Fatalf("denied command produced output: %q", r.stdout)
-		}
-	}
-
-	// A #!/bin/sh script is denied through its interpreter (§7.3).
-	shScript := filepath.Join(base, "innocent.sh")
-	if err := os.WriteFile(shScript, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if r := runCLI(t, "exec", "--env", "K=openai-prod", "--", shScript); r.code != 10 {
-		t.Fatalf("shebang script exit %d, want 10 (%s)", r.code, r.stderr)
 	}
 
 	// Child exit code passes through (§7.6 first row).

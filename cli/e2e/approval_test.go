@@ -364,8 +364,8 @@ func TestApprovalTimeoutExits13(t *testing.T) {
 func TestApprovalPolicyBeforeRequest(t *testing.T) {
 	o := setupPairedVault(t)
 	o.putApprovalItem(t)
-	if r := runCLI(t, "exec", "--env", "K="+refApproval, "--", "echo", "hi"); r.code != 10 {
-		t.Fatalf("denied command exit %d, want 10", r.code)
+	if r := runCLI(t, "exec", "--env", "K="+refApproval, "--", helperBin, "https://other.example.com"); r.code != 10 || r.stdout != "" || !strings.Contains(r.stderr, "allowedHosts") {
+		t.Fatalf("disallowed host exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 	var list wire.ApprovalListResponse
 	o.do(t, "GET", "/v1/approvals?status=pending", nil, &list)

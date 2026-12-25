@@ -64,6 +64,16 @@ func sshTestVault(t *testing.T) {
 	mcpInitLocal(t)
 }
 
+func sshTestInstallClient(t *testing.T) {
+	t.Helper()
+	binDir := t.TempDir()
+	fakeSSH := filepath.Join(binDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func sshTestKey(t *testing.T, encrypted bool) []byte {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
@@ -152,6 +162,7 @@ func TestSSHMetadata(t *testing.T) {
 
 func TestSSHCommand(t *testing.T) {
 	sshTestVault(t)
+	sshTestInstallClient(t)
 	sshTestInvoke(t, sshTestKey(t, false), 0, "set", "ssh-key", "--type", "ssh", "--auth", "key", "--host", "example.com", "--username", "alice", "--port", "2222")
 	out, _ := sshTestInvoke(t, nil, 0, "ssh", "ssh-key", "--dry-run", "--", "uptime")
 	if !strings.Contains(out, "ssh-key") || !strings.Contains(out, "command policy: allowed") {

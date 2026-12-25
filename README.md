@@ -46,7 +46,8 @@ keyref exec --vault local --env GH_TOKEN=github-token -- \
   gh api user --jq .login
 ```
 
-`keyref list` displays references, masks, and source names. To import selected
+`keyref list` displays references, masks, and vault names for the selected vault. Use
+`keyref list --all` to search across available vaults. To import selected
 variables from a file, use [`keyref import-env`](cli/README.md#importing-selected-environment-variables).
 Use trusted child programs. Keyref redacts captured terminal output. A child
 can still send or write the credentials it receives.
@@ -59,8 +60,18 @@ can still send or write the credentials it receives.
 | GitHub account | Shared across your devices after sign-in to a configured server. The server operator manages the encryption keys, and sign-in is restricted to approved accounts. |
 
 Open the [hosted account vault](https://keyref.sh/vault/) in a browser, or
-follow the [CLI sign-in guide](cli/README.md#github-account-vault). When several
-writable vaults are configured, pick one with `keyref set REF --vault NAME`.
+follow the [CLI sign-in guide](cli/README.md#github-account-vault). Use
+`keyref vault list` to see configured vaults, `keyref vault default NAME` to
+choose one, and `keyref vault add NAME` or `keyref vault remove NAME` to manage
+additional local registrations. Select a vault for a command with
+`--vault NAME` or set `KEYREF_VAULT=NAME` for an environment. When no vault
+has been selected or saved and several writable vaults are available,
+`keyref set` asks you to choose one.
+
+Filter entries with `keyref list --type secret|login|ssh`. Commands that
+offer `--json`, such as `list`, `get` and `status`, emit compact JSON with
+snake_case field names. Run `keyref help COMMAND...` for command-specific
+options, for example `keyref help vault add`.
 
 ## Development
 

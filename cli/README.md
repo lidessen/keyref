@@ -2,9 +2,9 @@
 
 The command line for AI agents. The binary is called `keyref`.
 
-Run `keyref <command> --help` for grouped flags and examples. The [Keyref Agent Skill](../skills/keyref/SKILL.md) covers choosing a credential type, finding refs, and injecting credentials with the CLI or MCP.
+Run `keyref help COMMAND...` (for example, `keyref help vault add`) or append `--help` to a command for grouped flags and examples. The [Keyref Agent Skill](../skills/keyref/SKILL.md) covers choosing a credential type, finding refs, and injecting credentials with the CLI or MCP.
 
-A **source** is a place where Keyref stores credentials. The CLI supports offline local vaults, a GitHub account vault, and the frozen paired owner vault.
+Keyref supports offline local vaults, a GitHub account vault, and the frozen paired owner vault.
 
 On the paired vault the stdout never contains secret plaintext. `keyref get --reveal` is local-only and requires confirmation on the controlling terminal.
 
@@ -34,27 +34,35 @@ Commands (design §12.2 and §17, implemented):
 | `keyref --version` | Print the CLI version; the MCP `serverInfo.version` is the same value |
 | `keyref sync` | Pull the ciphertext within the granted scope |
 | `keyref server` | View or set the sync server URL |
-| `keyref mcp [--vault NAME]` | JSON-RPC 2.0 (MCP) over stdio: the tools are only `list` / `get` / `exec`, with a single vault (design §7.8). The source is selected once at startup by the usual order (`--vault`, `KEYREF_VAULT`, the configured default, `local`) and stays fixed for the whole session, so one server serves either source with the same three tools (design §17.5) |
+| `keyref mcp [--vault NAME]` | JSON-RPC 2.0 (MCP) over stdio: the tools are only `list` / `get` / `exec`, with a single vault (design §7.8). The selected local or sync vault is fixed for the session. Remote vaults are unavailable through MCP (design §17.5) |
 
 On the paired vault there is no `reveal`, no `export` and no `--print`; the JSON of `get` has no `value` field.
 
-### Sources
+### Vault selection and output
 
-By default, `keyref list` queries only the effective default vault. `keyref list --all` discovers across initialized local vaults, the signed-in account vault, and the paired vault if present, and is mutually exclusive with `--vault`. Under `--all`, if the configured account vault is signed out or its session has expired, listing shows the other available vaults and prints a warning to stderr. Listing still fails if no vault is available or the remote vault is selected directly. Output identifies each vault, including when a ref appears in multiple vaults. `keyref list --vault NAME` selects one vault. Use `--type login` to match an entry type and `--url github.com` (or a full URL) to match a hostname. Hostnames are case-insensitive; a filter with a port requires that port, while a filter without one matches any port. Both filters can be combined and work with `--json`. The MCP `list` tool accepts the same optional `type` and `url` filters. Entries without a URL do not match a URL filter.
+Vault selection follows `--vault NAME`, `KEYREF_VAULT`, the saved default, legacy paired detection, then the built-in `local` vault. Legacy paired detection selects `sync` in memory.
 
-`keyref set REF` writes to the only initialized writable vault. With several writable vaults, choose one with `--vault NAME`. The `KEYREF_VAULT` environment variable also selects a vault for either command. Other vault-aware commands use the effective default when neither override is provided.
+By default, `keyref list` queries only the effective default vault. `keyref list --all` discovers across initialized local vaults, the signed-in account vault, and the paired vault if present, and is mutually exclusive with `--vault`. Under `--all`, if the configured account vault is signed out or its session has expired, listing shows the other available vaults and prints a warning to stderr. An explicit query of an unavailable remote vault fails, as does `--all` when there are no available vaults. Output identifies each vault, including when a ref appears in multiple vaults. `keyref list --vault NAME` selects one vault. Use `--type secret|login|ssh` to match a credential type and `--url github.com` (or a full URL) to match a hostname. Hostnames are case-insensitive; a filter with a port requires that port, while a filter without one matches any port. Both filters can be combined and work with `--json`. The MCP `list` tool accepts the same optional `type` and `url` filters. For SSH entries the filter can also match the stored host and port.
 
-| Source | Kind | Notes |
+`keyref set REF` honors an explicit vault or saved default. Without either, it uses the sole available writable vault, and requires a selection when several are available.
+
+Commands with `--json` emit compact JSON with snake_case keys for metadata, status, and receipts. Check command help for support. Interactive flows such as `remote login` and streaming `exec` have their own output contracts.
+
+Read-only CLI operations such as `list`, masked `get`, `status`, `doctor`, `vault list`, and dry runs make no local state writes. They leave configuration, keyring state, and SQLite files unchanged, including on uninitialized or older data directories.
+
+MCP returns compact JSON in the text content of tool results. An `exec` result contains `exit_code`, `stdout`, and `stderr` with captured output redacted. Tool errors can return `exit_code` and `message`.
+
+| Vault | Kind | Notes |
 | --- | --- | --- |
 | `local` | local | The standalone offline vault at `<data dir>/local.db`. Read and write |
 | `remote` | remote | The account vault for the current server. Read and write after `keyref remote login` |
 | `sync` | sync | The paired owner vault. Read only: the CLI may never create, edit or delete an item (design §2.1); frozen while the owner app is deferred |
 
-`keyref vault add NAME --path /absolute/vault.db` registers another local vault; `keyref vault remove NAME` drops it from the configuration and leaves its file alone. A local vault's directory must be private (mode 0700) — keyref refuses to create or open one otherwise.
+`keyref vault list` shows the configured vaults and effective default. `keyref vault default [NAME]` shows or sets the default. `keyref vault add NAME [--path /absolute/vault.db]` registers another local vault. Initialize it with `keyref init --vault NAME`; `keyref vault remove NAME` drops it from the configuration and leaves its file alone. A local vault's directory must be private (mode 0700) — keyref refuses to create or open one otherwise.
 
 `keyref pair` makes `sync` the default vault, which is what the commands did before vaults existed; `keyref vault default local` switches back.
 
-### Local sources
+### Local vaults
 
 ```sh
 keyref init                                   # create the local vault
@@ -75,11 +83,11 @@ A local vault stores each row id as an HMAC of the ref, but the ref itself, mask
 
 `get --json` returns masked metadata, including the username and URL for login items. For local items with expected consumers, `get`, JSON `list`, and MCP metadata include `expected_commands`. `get --json` cannot be combined with `--reveal`.
 
-`rename` uses the selected local vault. It moves the value and metadata, including the login fields and execution policy, in one transaction. The old ref disappears on success. If the destination exists, both entries are kept. The command takes only refs and a vault name, and its receipt prints only the old and new refs.
+`rename` uses the selected local vault. It moves the value and metadata, including the login fields and execution policy, in one transaction. The old ref disappears on success. If the destination exists, both entries are kept. The receipt identifies the vault and the old and new refs.
 
-`exec` injects credentials into the consumer and redacts captured stdout and stderr. For local items, built-in matches such as `sh`, `node`, and `tee` emit a warning in stderr or in the MCP result. Use `set --expect-command CMD` to record the expected consumer names. Keyref warns when the resolved executable or a shebang interpreter differs from a configured name and allows execution to continue. Opening an older local vault migrates the stored command names to `expectedCommands`. Keep credential files generated by the child out of agent context. Argv substitution requires both `set --allow-argv` and `exec --allow-argv`. The `--allow-host` option checks HTTP(S) URLs in argv against the actual hostname, including URLs with userinfo, ports or IPv6 addresses. Malformed URLs fail closed without echoing their contents. Redirects and endpoints loaded from a child's configuration are outside this argument check. Paired vault access uses the device’s item grant or owner approval. The CLI ignores command-name fields on older paired items.
+`exec` injects credentials into the consumer and redacts captured stdout and stderr. For local items, built-in matches such as `sh`, `node`, and `tee` emit a warning in stderr or in the MCP result. Use `set --expect-command CMD` to record the expected consumer names. Keyref warns when the resolved executable or a shebang interpreter differs from a configured name and allows execution to continue. Opening an older local vault for writing migrates the stored command names to `expectedCommands`. Keep credential files generated by the child out of agent context. Argv substitution requires both `set --allow-argv` and `exec --allow-argv`. The `--allow-host` option checks HTTP(S) URLs in argv against the actual hostname, including URLs with userinfo, ports or IPv6 addresses. Malformed URLs fail closed without echoing their contents. Redirects and endpoints loaded from a child's configuration are outside this argument check. Paired vault access uses the device’s item grant or owner approval. The CLI ignores command-name fields on older paired items.
 
-For both sources, `--pty` drains the terminal output after the child exits. The drain uses a two-second read deadline and accepts at most 1 MiB after draining begins; time spent writing redacted output does not count against the deadline. If the terminal cannot be fully drained, Keyref returns exit code 14 and discards remaining buffered output. Redacted output already delivered to the caller cannot be recalled.
+With `--pty`, Keyref drains the terminal output after the child exits. The drain uses a two-second read deadline and accepts at most 1 MiB after draining begins; time spent writing redacted output does not count against the deadline. If the terminal cannot be fully drained, Keyref returns exit code 14 and discards remaining buffered output. Redacted output already delivered to the caller cannot be recalled.
 
 ### Importing selected environment variables
 
@@ -102,7 +110,7 @@ Output contains only the variable name, ref and `created`, `replaced` or `unchan
 keyref exec --stdin-login login-ref -- /absolute/path/to/consumer
 ```
 
-Create a local login with `keyref set login-ref --username NAME --url URL` and supply its password on stdin. The URL is optional; username and URL are included in encrypted metadata and list/get output. Use `keyref set login-ref --type login` on a terminal to enter a username and password interactively; with piped input, specify `--username`. Inject individual fields with `login-ref.username` and `login-ref.password` in `--env`, `--stdin`, `--fd`, or `{{keyref:login-ref.username}}` / `{{keyref:login-ref.password}}` argv placeholders (subject to the usual argv policy). Both fields are redacted from child output. A login password must be UTF-8 and its encoded login payload must fit within 1 MiB. Ordinary injection and reveal use the password alone.
+Create a local login with `keyref set login-ref --type login --username NAME --url URL` and supply its password on stdin. The URL is optional; username and URL are included in encrypted metadata and list/get output. Use `keyref set login-ref --type login` on a terminal to enter a username and password interactively; with piped input, specify `--username`. Inject individual fields with `login-ref.username` and `login-ref.password` in `--env`, `--stdin`, `--fd`, or `{{keyref:login-ref.username}}` / `{{keyref:login-ref.password}}` argv placeholders (subject to the usual argv policy). Both fields are redacted from child output. A login password must be UTF-8 and its encoded login payload must fit within 1 MiB. Ordinary injection and reveal use the password alone.
 
 The caller supplies the absolute path of a trusted subcommand and an injectable login item. For a synchronized item, the CLI must be paired and unlocked. Keyref runs the synchronized authorization flow, including waiting for one owner decision when its meta says `sensitivity = approval` or this device holds no usable `use` grant (protocol v2 I). After authorization, `username` and `value` are read from the same decryption and written to the child's anonymous stdin pipe as two separate lines, in that order, each line terminated by LF, after which the input is closed. Each field must be 1 to 1024 bytes of UTF-8 and must not contain CR, LF or NUL. If the item or a field is missing, unsupported or fails validation, the child is not started. Both fields join the byte-stream redaction of the child's output and are replaced with the marker `***`. The replacement acts on raw bytes and may therefore change machine-readable content such as JSON. This entry point is for CLI use only.
 
@@ -187,7 +195,7 @@ cli/
 ├── internal/qr/          # terminal QR rendering
 ├── internal/session/     # challenge → token, token reuse and renewal
 ├── internal/cache/       # cache.sqlite (0600, ciphertext cache)
-├── internal/source/      # the source registry: local (default) and sync
+├── internal/source/      # the vault registry: local (default), remote and sync
 ├── internal/syncing/     # applying server changes to the local cache
 ├── internal/testowner/   # a software P-256 owner for tests and e2e
 └── e2e/                  # //go:build e2e end-to-end tests

@@ -1,7 +1,7 @@
 # keyref 项目地图
 
 - 状态：current
-- 最后核对：`74bc7e3` / 2026-11-21（统一入口三件套对齐；主体逻辑同 2026-11-19 清理切片）
+- 最后核对：`a737c4c`（统一 CLI 命令与 vault 能力）
 - 维护者：keyref 项目窗
 - 战略健康：需关注 —— 注入与脱敏主线可用；owner app、审批与同步路径暂缓，本地项目授权仍是债务。
 - 用途：给技术型决策者判断项目有没有走歪；具体合同与验收证据见链接文档。
@@ -14,7 +14,7 @@
 
 1. **独立 lib module**（2026-11-19 完成）：导出本地库与执行引擎；公开接口不引用 CLI `internal` 类型；`GOWORK=off` 可构建；`cli` 改为依赖它且行为不变。
 2. **local 路径稳定**（2026-11-19 完成）：`get --reveal` 有控制终端确认、无终端时拒绝；五模块 vet/test 与 CLI e2e 全绿；`cli/README.md`、`lib/local/README.md`、`CLAUDE.md` 与实现一致。
-3. **`keyref mcp --vault`**（2026-11-19 完成）：MCP 在启动时按 §17.3 选定 source 并固定整个会话（含库路径），list/get/exec 在两个 source 上形状相同，工具消息与锁、退出码一并进结果。
+3. **`keyref mcp --vault`**（2026-11-19 完成）：MCP 在启动时按 §17.3 选定 source 并固定整个会话（含库路径），local 与 sync 都提供 list/get/exec，exec 以紧凑 JSON 返回退出码及脱敏的捕获输出。
 4. **库的错误分类**（2026-11-19 完成）：`lib/local` 至少区分库不存在/已存在、目录权限不安全、钥匙不对、ref 不合法、值大小不合法、条目不存在、写次数用尽、库损坏，`context` 取消与超时原样返回，CLI 按新分类给出人话。
 
 下一项目标，尚未设计完成，不当作既定方案：
@@ -57,7 +57,7 @@
 ## 5. 核心机制与命令
 
 - **数据流**：agent 提交 ref → CLI 查 meta、检查策略 → local 解密、remote 账号库取值，或 sync 授予/审批（冻结）→ 受信子进程得到值 → 被捕获的 stdout/stderr 脱敏后返回 agent。
-- **状态归属**：local 主密钥在 OS keyring 或显式环境覆盖；sync 的 VMK 在已暂缓的 owner 侧。paired sync 的服务器只是密文中继；remote 账号库的密钥由服务器持有。source 按 `--vault` → `KEYREF_SOURCE` → 配置默认 → `local` 选择。
+- **状态归属**：local 主密钥在 OS keyring 或显式环境覆盖；sync 的 VMK 在已暂缓的 owner 侧。paired sync 的服务器只是密文中继；remote 账号库的密钥由服务器持有。vault 按 `--vault` → `KEYREF_VAULT` → 已保存的默认库 → 旧配对库推断 → `local` 选择。
 - **meta/secret 分离**：本地两种密文使用不同钥匙和 AAD；默认 get/list 不解 secret。旧库的真实 meta 在已授权 Use 时回填，不能伪造原写入时间或覆盖并发写入。
 - **策略边界**：配对库按设备对条目的 `use` 授权或按次审批提供凭据。本地执行命中内置名单或偏离条目的 `expectedCommands` 时，会提醒凭据可能落盘或外传。`allowedHosts` 检查 argv 中 URL 的真实 hostname，检查范围限于命令参数。
 - **关键不变量**：paired sync 服务端无明文/ref；sync 无 reveal；配对初始授予为空；approval key 不落 CLI 缓存；验签后再落盘；策略拒绝不启动子进程；脱敏失败关闭。local 显式 reveal 是单独例外。
@@ -68,11 +68,15 @@
 | `keyref import-env --file PATH --map NAME=REF` | 显式选择本地变量，整批写入并保留已有策略 | 可用 | [CLI](cli/README.md#importing-selected-environment-variables) |
 | `keyref list` / `get <ref>` | local/sync/remote 的加密 meta 与掩码；list 默认当前 vault、`--all` 跨库；reveal 仅限 local 并需控制终端确认 | 可用 | [设计 §17](docs/design.md) |
 | `keyref exec --env NAME=REF -- <argv>` | 环境注入；另支持 stdin、fd、pty；捕获输出脱敏 | 可用 | [CLI](cli/README.md)、[e2e](cli/e2e/) |
-| `keyref vault list\|default\|add\|remove` | 配置凭据 vault | 可用 | [CLI](cli/README.md) |
-| `keyref pair` / `session` / `sync` / `status` | 配对、会话、同步与状态；owner app 缺位，冻结 | 冻结 | [CLI](cli/README.md) |
+| `keyref vault list\|default\|add\|remove` | 查询注册、查询或设置默认库、添加或移除本地库注册 | 可用 | [CLI](cli/README.md) |
+| `keyref pair` / `session` / `sync` | 配对、会话与同步；owner app 缺位，冻结 | 冻结 | [CLI](cli/README.md) |
+| `keyref remote login` / `keyref remote logout` | 管理账号库会话，数据操作使用通用命令加 `--vault remote` | 可用 | [CLI](cli/README.md#github-account-vault) |
+| `keyref status` / `keyref doctor` | 只读查询 vault 状态与诊断 | 可用 | [CLI](cli/README.md) |
 | `keyref lock` / `unlock` | 本机阻止或恢复解包 | 可用 | [CLI](cli/README.md) |
-| `keyref mcp [--vault NAME]` | stdio list/get/exec；启动时固定 local 或 sync source，remote 暂不支持 | 可用 | [设计 §17.5](docs/design.md)、[e2e](cli/e2e/mcp_local_test.go) |
+| `keyref mcp [--vault NAME]` | stdio list/get/exec；固定 local 或 sync vault；exec 的文本结果含 JSON 字段 `exit_code`、`stdout`、`stderr` | 可用 | [设计 §17.5](docs/design.md)、[e2e](cli/e2e/mcp_local_test.go) |
 | `keyref decider run` | owner 委派范围内的 SMS 自动批准；随安卓采集端冻结 | 冻结 | [设计 §14.8](docs/design.md) |
+
+`list` 和 `set` 用 `--type secret|login|ssh` 指定凭据类型。支持 `--json` 的命令使用紧凑 JSON 和 snake_case 字段。`keyref help COMMAND...` 提供多级命令帮助。只读查询和 dry run 零本地状态写入，包括库文件、配置与密钥环。
 
 ## 6. 变化、风险与健康
 

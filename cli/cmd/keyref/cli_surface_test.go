@@ -275,12 +275,7 @@ func TestDashDashPassthroughForExecAndSSH(t *testing.T) {
 		t.Fatalf("exec child argv = %q, stderr %q", out, stderr)
 	}
 
-	binDir := t.TempDir()
-	fakeSSH := filepath.Join(binDir, "ssh")
-	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	sshTestInstallClient(t)
 	sshTestInvoke(t, sshTestKey(t, false), 0, "set", "ssh-key", "--type", "ssh", "--auth", "key", "--host", "example.com")
 	out, stderr = sshTestInvoke(t, nil, 0, "ssh", "ssh-key", "--", "--help", "--unknown", "-h")
 	wantSSH := "--\nexample.com\n--help\n--unknown\n-h\n"

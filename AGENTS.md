@@ -13,7 +13,7 @@ The paired-sync trust boundary keeps the root key on the human-owned client and 
 - **Active:** embedding surfaces — the standalone `lib` module is extracted, the CLI's `local` source is stable, `keyref mcp` serves whichever source it pinned at startup, and `lib/local` classifies its failures (design §17.7). The engine imports no CLI code; remaining local debt is K1's audit trail and project-level allowlist, both of which need a design decision beyond §16.
 - **Frozen:** the paired/sync path. The server stays buildable and self-hostable, but gets no new sync-protocol features.
 - **Deferred:** the human-facing app and approvals. The native iOS app and the Android SMS collector were removed from this repository; the app is planned as a WebView shell over a web UI. The design and protocol docs still describe the intended owner model and are the spec of record for that work.
-- **Account vault:** opt-in GitHub device authorization and server-managed vault keys. Use `keyref remote` for direct read/write and environment injection. See [server setup](server/README.md#github-account-vault).
+- **Account vault:** opt-in GitHub device authorization and server-managed vault keys. Use the shared data commands with `--vault remote`. The `remote` command contains `login` and `logout`. See [server setup](server/README.md#github-account-vault).
 
 ## Repository layout
 
@@ -82,7 +82,11 @@ Server environment: `KEYREF_DATA`, `KEYREF_LISTEN`, `KEYREF_ENFORCE_QUOTAS=1` (h
 
 ### Sources
 
-The CLI has one command surface over two backends, called **sources** (`cli/internal/source`): `local`, an offline SQLite vault that is the default, and `sync`, the paired owner vault, which the CLI may read but never write. Selection is `--vault` → `KEYREF_SOURCE` → the configured default in `<data dir>/sources.json` → `local`. A data directory that already held a paired vault before sources existed migrates to `sync`, so upgrading does not move existing commands onto an empty vault; `keyref pair` also sets `sync` as the default. With the owner app deferred, `sync` is frozen: it still works in tests through a software owner, but it is not a supported end-user path right now.
+The CLI shares commands across three vault kinds (`cli/internal/source`). Local vaults use offline SQLite, `remote` is the GitHub account vault, and `sync` is the frozen paired owner vault with read-only item access. Selection follows `--vault NAME` → `KEYREF_VAULT` → the saved default in `<data dir>/sources.json` → legacy paired detection → `local`. Legacy detection selects `sync` without writing configuration. Successful pairing saves `sync` as the default.
+
+Use `keyref vault list|default|add|remove` to manage vault registrations and the saved default. `list` queries one selected vault by default and `list --all` searches across available vaults. `set` and `list` use `--type secret|login|ssh` for credential types. Login and SSH writes require a local vault. Commands with `--json` use compact snake_case output. Use `keyref help COMMAND...` for options and examples.
+
+Read-only CLI operations, including `list`, masked `get`, `status`, `doctor`, vault queries, and dry runs, make no local state writes. MCP pins one local or sync vault at startup. MCP `exec` returns compact JSON in the tool result's text content with `exit_code`, `stdout`, and `stderr`. Tool errors can return `exit_code` and `message`.
 
 A local source's master key lives in the OS keyring (`cli/internal/localvault`), with `KEYREF_LOCAL_MASTER` (32 random bytes, standard base64) overriding it for headless use. An environment-provided key is never copied into the keyring. Local refs are stored one-way (the row id is an HMAC of the ref). The ref, mask, size, description and host restrictions live in a separately encrypted meta blob, so `list` and `get` read meta without decrypting the secret. The GitHub account vault requires terminal confirmation for each CLI invocation that injects credentials. Paired vault access comes from the device's item grants or an owner approval.
 
