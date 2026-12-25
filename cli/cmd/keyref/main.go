@@ -12,8 +12,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -452,7 +450,7 @@ func cmdList(args []string) int {
 	entryURL := fs.String("url", "", "filter by URL or hostname")
 	setCommandUsage(fs, commandHelp{
 		args:    "[flags]",
-		summary: "List masked metadata across configured vaults. Filter by reported type (local, login, ssh, or another type returned by list) or hostname.",
+		summary: "List masked metadata across configured vaults. Filter by credential type (secret, login, ssh) or hostname.",
 		groups: []flagGroup{
 			{"Filters", []string{"type TYPE", "url HOST"}},
 			{"Output", []string{"format text|json"}},
@@ -471,14 +469,26 @@ func cmdList(args []string) int {
 	if len(rest) != 0 || (*format != "text" && *format != "json") {
 		return fatalf(2, "usage: keyref list [--format text|json] [--vault NAME] [--type TYPE] [--url HOST]")
 	}
+	var filter listFilter
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "type":
+			filter.Type = entryType
+		case "url":
+			filter.URL = entryURL
+		}
+	})
+	if err := filter.validate(); err != nil {
+		return fatalf(2, "%v", err)
+	}
 	p, err := config.Locate()
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
-	return listSources(p, *sourceName, *format, listFilter{Type: *entryType, URL: *entryURL})
+	return listSources(p, *sourceName, *format, filter)
 }
 
-func syncList(p config.Paths) ([]meta.Entry, int) {
+func syncList(p config.Paths, vault string) ([]meta.Entry, int) {
 	st, err := existingStoreReadOnly(p)
 	if errors.Is(err, errNotPaired) {
 		return nil, fatalf(1, "not paired; run keyref pair first")
@@ -494,102 +504,21 @@ func syncList(p config.Paths) ([]meta.Entry, int) {
 	if err != nil {
 		return nil, fatalf(1, "%v", err)
 	}
-	entries, err := meta.Items(st, id)
+	entries, err := meta.Items(st, id, vault)
 	if err != nil {
 		return nil, unwrapOrGeneric(os.Stderr, err)
 	}
 	return entries, 0
 }
 
-func isOrdinarySecretType(entryType string) bool {
-	return entryType == "local" || entryType == "remote"
-}
-
-func displayListType(entryType string) string {
-	if isOrdinarySecretType(entryType) {
-		return "secret"
-	}
-	return entryType
-}
-
-// mergeListEntries groups ordinary secrets with identical displayed metadata.
-// A matching mask is only a display equivalence, not a comparison of values.
-func mergeListEntries(entries []meta.Entry) ([]meta.Entry, bool) {
-	type row struct {
-		entry   meta.Entry
-		sources []string
-	}
-	var rows []row
-	byRef := make(map[string][]int)
-	for _, entry := range entries {
-		matched := false
-		if isOrdinarySecretType(entry.Type) {
-			for _, index := range byRef[entry.Ref] {
-				candidate := &rows[index]
-				if !slices.Contains(candidate.sources, entry.Source) && sameListSecret(candidate.entry, entry) {
-					candidate.sources = append(candidate.sources, entry.Source)
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				byRef[entry.Ref] = append(byRef[entry.Ref], len(rows))
-			}
-		}
-		if !matched {
-			rows = append(rows, row{entry: entry, sources: []string{entry.Source}})
-		}
-	}
-	merged := false
-	result := make([]meta.Entry, 0, len(rows))
-	for _, row := range rows {
-		if len(row.sources) > 1 {
-			merged = true
-			sort.Strings(row.sources)
-			row.entry.Source = strings.Join(row.sources, ", ")
-			row.entry.Type = "secret"
-		}
-		result = append(result, row.entry)
-	}
-	return result, merged
-}
-
-func sameListSecret(a, b meta.Entry) bool {
-	// Compare every metadata field except the source and its ordinary-secret
-	// type label. Empty expected-command lists have the same meaning.
-	a.Source, b.Source = "", ""
-	a.Type, b.Type = "secret", "secret"
-	if len(a.ExpectedCommands) == 0 {
-		a.ExpectedCommands = nil
-	}
-	if len(b.ExpectedCommands) == 0 {
-		b.ExpectedCommands = nil
-	}
-	return reflect.DeepEqual(a, b)
-}
-
-// printEntries renders the original JSON rows and groups equivalent ordinary
-// secrets from distinct sources in the text table.
+// printEntries renders the list as JSON or a text table.
 func printEntries(entries []meta.Entry, format string) int {
 	if format == "json" {
-		if entries == nil {
-			entries = []meta.Entry{}
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(entries); err != nil {
-			return fatalf(1, "%v", err)
-		}
-		return 0
+		return printMetadataJSON(encodeEntries(entries))
 	}
-	entries, merged := mergeListEntries(entries)
-	sourceHeader := "SOURCE"
-	sourceWidth := 16
-	if merged {
-		sourceHeader = "SOURCES"
-		for _, e := range entries {
-			sourceWidth = max(sourceWidth, len(e.Source))
-		}
+	vaultWidth := 16
+	for _, e := range entries {
+		vaultWidth = max(vaultWidth, len(e.Vault))
 	}
 	showName := false
 	for _, e := range entries {
@@ -599,38 +528,31 @@ func printEntries(entries []meta.Entry, format string) int {
 		}
 	}
 	if showName {
-		fmt.Printf("%-24s %-28s %-10s %-*s %s\n", "REF", "NAME", "TYPE", sourceWidth, sourceHeader, "MASKED")
+		fmt.Printf("%-24s %-28s %-10s %-*s %s\n", "REF", "NAME", "TYPE", vaultWidth, "VAULT", "MASKED")
 	} else {
-		fmt.Printf("%-24s %-10s %-*s %s\n", "REF", "TYPE", sourceWidth, sourceHeader, "MASKED")
+		fmt.Printf("%-24s %-10s %-*s %s\n", "REF", "TYPE", vaultWidth, "VAULT", "MASKED")
 	}
 	for _, e := range entries {
-		entryType := displayListType(e.Type)
 		if showName {
 			name := e.Name
 			if name == "" || name == e.Ref {
 				name = "—"
 			}
-			fmt.Printf("%-24s %-28s %-10s %-*s %s\n", e.Ref, truncate(name, 28), entryType, sourceWidth, e.Source, e.Masked)
+			fmt.Printf("%-24s %-28s %-10s %-*s %s\n", e.Ref, truncate(name, 28), e.Type, vaultWidth, e.Vault, e.Masked)
 		} else {
-			fmt.Printf("%-24s %-10s %-*s %s\n", e.Ref, entryType, sourceWidth, e.Source, e.Masked)
+			fmt.Printf("%-24s %-10s %-*s %s\n", e.Ref, e.Type, vaultWidth, e.Vault, e.Masked)
 		}
 	}
 	return 0
 }
 
-// printEntry renders one get result in the text or JSON shape shared by
-// both sources.
+// printEntry renders one get result as JSON or text.
 func printEntry(e *meta.Entry, format string) int {
 	if format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(e); err != nil {
-			return fatalf(1, "%v", err)
-		}
-		return 0
+		return printMetadataJSON(encodeEntry(e))
 	}
-	fmt.Printf("ref: %s\nname: %s\ndescription: %s\ntype: %s\nmasked: %s\nsensitivity: %s\ninjectable: %v\n",
-		e.Ref, e.Name, e.Description, e.Type, e.Masked, e.Sensitivity, e.Injectable)
+	fmt.Printf("ref: %s\nvault: %s\nname: %s\ndescription: %s\ntype: %s\nmasked: %s\nsensitivity: %s\ninjectable: %v\n",
+		e.Ref, e.Vault, e.Name, e.Description, e.Type, e.Masked, e.Sensitivity, e.Injectable)
 	if e.Username != "" {
 		fmt.Printf("username: %s\n", e.Username)
 	}
@@ -722,7 +644,7 @@ func cmdGet(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
-	e, err := meta.Lookup(st, id, ref)
+	e, err := meta.Lookup(st, id, spec.Name, ref)
 	if err != nil {
 		if errors.Is(err, meta.ErrUnknownRef) || errors.Is(err, meta.ErrNoViewGrant) {
 			// Unknown ref and no-view share one code, and the error

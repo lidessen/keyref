@@ -8,7 +8,6 @@ package meta
 import (
 	"errors"
 	"fmt"
-	"sort"
 
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/device"
@@ -25,7 +24,7 @@ var ErrNoViewGrant = errors.New("meta: no view grant for item")
 // Entry is one row of list/get output. There is deliberately no value
 // field (design.md §12.2, §15).
 type Entry struct {
-	Source           string   `json:"source,omitempty"`
+	Vault            string   `json:"vault"`
 	Ref              string   `json:"ref"`
 	Name             string   `json:"name"`
 	Description      string   `json:"description"`
@@ -34,18 +33,42 @@ type Entry struct {
 	URL              string   `json:"url,omitempty"`
 	Host             string   `json:"host,omitempty"`
 	Port             int      `json:"port,omitempty"`
-	SSHAuth          string   `json:"sshAuth,omitempty"`
+	SSHAuth          string   `json:"ssh_auth,omitempty"`
 	Fingerprint      string   `json:"fingerprint,omitempty"`
 	Masked           string   `json:"masked"`
 	Sensitivity      string   `json:"sensitivity"`
 	Injectable       bool     `json:"injectable"`
-	ExpectedCommands []string `json:"expectedCommands,omitempty"`
+	ExpectedCommands []string `json:"expected_commands,omitempty"`
+}
+
+// NormalizeType maps stored credential types to the public metadata model.
+func NormalizeType(raw string) (string, error) {
+	switch raw {
+	case "", "local", "remote", "api_key", "token", "password", "note", "generic", "secret":
+		return "secret", nil
+	case "login", "ssh":
+		return raw, nil
+	default:
+		return "", fmt.Errorf("unsupported credential type %q", raw)
+	}
+}
+
+func syncEntry(m *itemcrypt.Meta, vault string) (Entry, error) {
+	entryType, err := NormalizeType(m.Type)
+	if err != nil {
+		return Entry{}, err
+	}
+	return Entry{
+		Vault: vault, Ref: m.Ref, Name: m.Name, Description: m.Description,
+		Type: entryType, Masked: m.Masked, Sensitivity: m.Policy.Sensitivity,
+		Injectable: m.Injectable,
+	}, nil
 }
 
 // Items returns the decrypted meta of every cached, non-tombstoned
 // item that has a view grant. Unwrapping failures are reported as
 // errors (fail closed, design.md §4.4).
-func Items(st *cache.Store, id *device.Identity) ([]Entry, error) {
+func Items(st *cache.Store, id *device.Identity, vault string) ([]Entry, error) {
 	grants, err := st.Grants()
 	if err != nil {
 		return nil, err
@@ -77,23 +100,18 @@ func Items(st *cache.Store, id *device.Identity) ([]Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Entry{
-			Ref:         m.Ref,
-			Name:        m.Name,
-			Description: m.Description,
-			Type:        m.Type,
-			Masked:      m.Masked,
-			Sensitivity: m.Policy.Sensitivity,
-			Injectable:  m.Injectable,
-		})
+		entry, err := syncEntry(m, vault)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	return out, nil
 }
 
 // Lookup returns the entry for one ref.
-func Lookup(st *cache.Store, id *device.Identity, ref string) (*Entry, error) {
-	entries, err := Items(st, id)
+func Lookup(st *cache.Store, id *device.Identity, vault, ref string) (*Entry, error) {
+	entries, err := Items(st, id, vault)
 	if err != nil {
 		return nil, err
 	}

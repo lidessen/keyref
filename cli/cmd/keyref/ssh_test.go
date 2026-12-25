@@ -85,6 +85,13 @@ func sshTestKey(t *testing.T, encrypted bool) []byte {
 func sshTestGet(t *testing.T, ref string) meta.Entry {
 	t.Helper()
 	out, _ := sshTestInvoke(t, nil, 0, "get", ref, "--format", "json")
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(out), &fields); err != nil || fields["ssh_auth"] == nil {
+		t.Fatalf("missing ssh_auth: %s", out)
+	}
+	if _, ok := fields["sshAuth"]; ok {
+		t.Fatalf("legacy sshAuth in JSON: %s", out)
+	}
 	var entry meta.Entry
 	if err := json.Unmarshal([]byte(out), &entry); err != nil {
 		t.Fatal(err)
@@ -110,7 +117,7 @@ func TestSSHMetadata(t *testing.T) {
 	}
 
 	entry := sshTestGet(t, "ssh-password")
-	if entry.Type != "ssh" || entry.Masked != "***" || entry.Host != "example.com" || entry.Port != 2222 || entry.SSHAuth != "password" || entry.Username != "alice" {
+	if entry.Vault != "local" || entry.Type != "ssh" || entry.Masked != "***" || entry.Host != "example.com" || entry.Port != 2222 || entry.SSHAuth != "password" || entry.Username != "alice" {
 		t.Fatal("unexpected password metadata")
 	}
 	srv := mcpSession(t, "")

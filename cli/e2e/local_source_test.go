@@ -234,7 +234,7 @@ func TestLocalSourceListShowsMetaWithoutSecret(t *testing.T) {
 	}
 	e := entries[0]
 	if e["ref"] != "my-ref" || e["name"] != "my-ref" || e["description"] != "local entry" ||
-		e["type"] != "local" || e["sensitivity"] != "standard" || e["injectable"] != true {
+		e["type"] != "secret" || e["vault"] != "local" || e["sensitivity"] != "standard" || e["injectable"] != true {
 		t.Fatalf("local list entry = %v", e)
 	}
 	assertNoLocalLeak(t, "local list json", jsonList.stdout, jsonList.stderr)
@@ -324,7 +324,7 @@ func TestLocalExecWarnsWithoutBlockingOnCommandLists(t *testing.T) {
 		t.Fatal("get did not display the expected commands")
 	}
 	list := localRun(t, env, "", "list", "--format", "json")
-	if list.code != 0 || !strings.Contains(list.stdout, `"expectedCommands"`) {
+	if list.code != 0 || !strings.Contains(list.stdout, `"expected_commands"`) {
 		t.Fatal("JSON list did not expose the expected commands")
 	}
 	other := localRunNoTTY(t, env, "exec", "--env", "K=legacy-ref", "--", helperBin, "print-env")
@@ -432,6 +432,11 @@ func TestLocalSourceSelection(t *testing.T) {
 	byFlag := localRevealRun(t, env, "get", "my-ref", "--vault", "work", "--reveal")
 	if byFlag.code != 0 || byFlag.stdout != localSecret {
 		t.Fatalf("get --vault work = %q (exit %d): %s", byFlag.stdout, byFlag.code, byFlag.stderr)
+	}
+	metadata := localRun(t, env, "", "get", "my-ref", "--vault", "work", "--format", "json")
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(metadata.stdout), &entry); metadata.code != 0 || err != nil || entry["vault"] != "work" || entry["type"] != "secret" {
+		t.Fatalf("custom vault metadata: exit %d, output %s, error %v", metadata.code, metadata.stdout, err)
 	}
 	if retired := localRun(t, env, "", "get", "my-ref", "--source", "work"); retired.code != 2 {
 		t.Fatalf("get with retired --source flag exited %d, want 2", retired.code)

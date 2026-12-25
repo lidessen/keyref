@@ -87,7 +87,7 @@ type mcpTool struct {
 
 const refNotSecret = "Pass keyref refs (e.g. \"openai-prod\"); NEVER pass secret values, keys or tokens — keyref resolves refs against the vault itself."
 
-const mcpCredentialTypes = "Credential types include local (a single API key, token, or secret), login (username and password stored as one item), and ssh (an SSH private key or password stored with its connection metadata)."
+const mcpCredentialTypes = "Credential types include secret (a single API key, token, or secret), login (username and password stored as one item), and ssh (an SSH private key or password stored with its connection metadata)."
 const mcpDiscovery = "Discover entries with list before calling exec. Optionally filter by type or url."
 const mcpInjection = "For a login item, use REF.username and REF.password individually in env or stdin_ref, or use {{keyref:REF.username}} and {{keyref:REF.password}} in argv (requires allow_argv and item policy). For a local SSH item, pass ssh_ref to use an ephemeral ssh-agent or askpass broker."
 
@@ -95,9 +95,9 @@ func mcpTools() []mcpTool {
 	return []mcpTool{
 		{
 			Name: "list",
-			Description: "List the items of the selected source with masked metadata and any expected consumer commands for local items. " +
+			Description: "List the items of the selected vault with masked metadata and any expected consumer commands for local items. " +
 				mcpCredentialTypes + " " + mcpDiscovery + " " + refNotSecret,
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","description":"filter by reported entry type, such as local, login, or ssh"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","enum":["secret","login","ssh"],"description":"filter by credential type"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
 		},
 		{
 			Name: "get",
@@ -338,6 +338,9 @@ func (s *mcpServer) toolList(args json.RawMessage) (any, *mcpError) {
 			return textResult("keyref: invalid list arguments: "+err.Error()+"\nexit_code: 2", true), nil
 		}
 	}
+	if err := filter.validate(); err != nil {
+		return textResult("keyref: "+err.Error()+"\nexit_code: 2", true), nil
+	}
 	if s.spec.Kind == source.KindLocal {
 		return s.toolListLocal(filter)
 	}
@@ -347,11 +350,11 @@ func (s *mcpServer) toolList(args json.RawMessage) (any, *mcpError) {
 	if locked(s.p) {
 		return textResult("keyref: session is locked; run keyref unlock\nexit_code: 12", true), nil
 	}
-	entries, err := meta.Items(s.st, s.id)
+	entries, err := meta.Items(s.st, s.id, s.spec.Name)
 	if err != nil {
 		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
 	}
-	return encodeEntries(filterEntries(entries, filter))
+	return metadataToolResult(encodeEntries(filterEntries(entries, filter)))
 }
 
 // toolListLocal lists a local source's encrypted meta. The vault is
@@ -363,30 +366,18 @@ func (s *mcpServer) toolListLocal(filter listFilter) (any, *mcpError) {
 		return localToolError(err), nil
 	}
 	defer vault.Close()
-	metas, err := vault.List(context.Background())
+	entries, err := readLocalEntries(vault, s.spec.Name)
 	if err != nil {
-		return textResult(fmt.Sprintf("keyref: could not list source %q: %v\nexit_code: 1", s.spec.Name, err), true), nil
-	}
-	entries := make([]meta.Entry, len(metas))
-	for i, m := range metas {
-		entries[i] = localEntry(m)
-	}
-	return encodeEntries(filterEntries(entries, filter))
-}
-
-// encodeEntries renders one list result in the indented JSON shape both
-// sources share (design §17.4, §17.5).
-func encodeEntries(entries []meta.Entry) (any, *mcpError) {
-	if entries == nil {
-		entries = []meta.Entry{}
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(entries); err != nil {
 		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
 	}
-	return textResult(buf.String(), false), nil
+	return metadataToolResult(encodeEntries(filterEntries(entries, filter)))
+}
+
+func metadataToolResult(data []byte, err error) (any, *mcpError) {
+	if err != nil {
+		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+	}
+	return textResult(string(data)+"\n", false), nil
 }
 
 // localToolError maps an openLocal failure onto a tool result: the same
@@ -415,13 +406,14 @@ func (s *mcpServer) toolGet(args json.RawMessage) (any, *mcpError) {
 	if locked(s.p) {
 		return textResult("keyref: session is locked; run keyref unlock\nexit_code: 12", true), nil
 	}
-	e, err := meta.Lookup(s.st, s.id, p.Ref)
-	if err != nil {
-		// Unknown ref and no-view share one code, never enumerating
-		// other refs (design.md §12.2).
+	e, err := meta.Lookup(s.st, s.id, s.spec.Name, p.Ref)
+	if errors.Is(err, meta.ErrUnknownRef) || errors.Is(err, meta.ErrNoViewGrant) {
 		return textResult(fmt.Sprintf("keyref: unknown ref %q\nexit_code: 11", p.Ref), true), nil
 	}
-	return encodeEntry(e)
+	if err != nil {
+		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+	}
+	return metadataToolResult(encodeEntry(e))
 }
 
 // toolGetLocal reads one local row's encrypted meta. Like the CLI it
@@ -439,15 +431,11 @@ func (s *mcpServer) toolGetLocal(ref string) (any, *mcpError) {
 	if err != nil {
 		return textResult(fmt.Sprintf("keyref: could not read %q: %v\nexit_code: 1", ref, err), true), nil
 	}
-	e := localEntry(*m)
-	return encodeEntry(e)
-}
-
-// encodeEntry renders one get result in the indented JSON shape both
-// sources share.
-func encodeEntry(e any) (any, *mcpError) {
-	b, _ := json.MarshalIndent(e, "", "  ")
-	return textResult(string(b)+"\n", false), nil
+	e, err := localEntry(*m, s.spec.Name)
+	if err != nil {
+		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+	}
+	return metadataToolResult(encodeEntry(&e))
 }
 
 // toolExec mirrors `keyref exec`: the shared runExecCore performs the

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"reflect"
@@ -29,6 +30,8 @@ func TestListHost(t *testing.T) {
 		{"github.com/path", "", "", false},
 		{"https://github.com:bad/", "", "", false},
 		{"https://", "", "", false},
+		{"github.com?", "", "", false},
+		{"https://github.com:65536", "", "", false},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			host, port, ok := listHost(tc.input)
@@ -42,7 +45,7 @@ func TestListHost(t *testing.T) {
 func TestFilterEntries(t *testing.T) {
 	entries := []meta.Entry{
 		{Ref: "one", Type: "login", URL: "https://github.com/login"},
-		{Ref: "two", Type: "LOGIN", URL: "https://GITHUB.com:443/"},
+		{Ref: "two", Type: "login", URL: "https://GITHUB.com:443/"},
 		{Ref: "other-port", Type: "login", URL: "https://github.com:8443/"},
 		{Ref: "subdomain", Type: "login", URL: "https://api.github.com/"},
 		{Ref: "no-url", Type: "login"},
@@ -53,14 +56,16 @@ func TestFilterEntries(t *testing.T) {
 		filter listFilter
 		want   []string
 	}{
-		{"type", listFilter{Type: "LoGiN"}, []string{"one", "two", "other-port", "subdomain", "no-url"}},
-		{"host", listFilter{URL: "GITHUB.COM"}, []string{"one", "two", "other-port", "secret"}},
-		{"url and type", listFilter{URL: "https://github.com/login", Type: "login"}, []string{"one", "two", "other-port"}},
-		{"port", listFilter{URL: "github.com:443"}, []string{"two"}},
-		{"url port", listFilter{URL: "https://github.com:8443/"}, []string{"other-port"}},
-		{"invalid", listFilter{URL: "https://"}, nil},
+		{"type", listFilter{Type: new("LoGiN")}, []string{"no-url", "one", "other-port", "subdomain", "two"}},
+		{"host", listFilter{URL: new("GITHUB.COM")}, []string{"one", "other-port", "secret", "two"}},
+		{"url and type", listFilter{URL: new("https://github.com/login"), Type: new("login")}, []string{"one", "other-port", "two"}},
+		{"port", listFilter{URL: new("github.com:443")}, []string{"two"}},
+		{"url port", listFilter{URL: new("https://github.com:8443/")}, []string{"other-port"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.filter.validate(); err != nil {
+				t.Fatal(err)
+			}
 			var got []string
 			for _, e := range filterEntries(entries, tc.filter) {
 				got = append(got, e.Ref)
@@ -134,7 +139,7 @@ func TestListFiltersCLIAndMCP(t *testing.T) {
 		t.Fatalf("invalid arguments: %s", text)
 	}
 	for _, tool := range mcpTools() {
-		if tool.Name == "list" && (!strings.Contains(string(tool.InputSchema), `"type":{"type":"string"`) || !strings.Contains(string(tool.InputSchema), `"url":{"type":"string"`)) {
+		if tool.Name == "list" && (!strings.Contains(string(tool.InputSchema), `"type":{"type":"string","enum":["secret","login","ssh"]`) || !strings.Contains(string(tool.InputSchema), `"url":{"type":"string"`)) {
 			t.Fatalf("list schema: %s", tool.InputSchema)
 		}
 	}
@@ -151,5 +156,32 @@ func assertFilteredList(t *testing.T, out string) {
 		if strings.Contains(out, ref) {
 			t.Errorf("unexpected %s in %s", ref, out)
 		}
+	}
+}
+
+func TestInvalidListFiltersCLIAndMCP(t *testing.T) {
+	mcpTestEnv(t)
+	srv := mcpSession(t, "")
+	for _, tc := range []struct{ field, value, message string }{
+		{"type", "local", "Use --vault local"},
+		{"type", "remote", "Use --vault remote"},
+		{"type", "api_key", "invalid credential type"},
+		{"url", "https://", "invalid URL filter"},
+		{"type", "", "invalid credential type"},
+		{"url", "", "invalid URL filter"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			code, out := remoteCommandOutput(t, func() int {
+				return cmdList([]string{"--" + tc.field, tc.value})
+			})
+			if code != 2 || out != "" {
+				t.Fatalf("list exit %d, stdout %q", code, out)
+			}
+			req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list","arguments":{%q:%q}}}`, tc.field, tc.value)
+			resp, _ := mcpRoundTrip(t, srv, req)
+			if got := mcpText(t, resp); !strings.Contains(got, "exit_code: 2") || !strings.Contains(got, tc.message) {
+				t.Fatalf("unexpected MCP error: %q", got)
+			}
+		})
 	}
 }

@@ -921,6 +921,18 @@ func testEndToEnd(t *testing.T) {
 	}
 	assertNoLeak(t, "get", get.stdout, get.stderr)
 
+	mcp := startLocalMCP(t, cliEnv(), "--vault", "sync")
+	syncListText := mcpText(t, mcp.tool(t, "list", map[string]any{"type": "secret"}))
+	if syncListText != listJSON.stdout || !strings.Contains(syncListText, `"vault": "sync"`) ||
+		!strings.Contains(syncListText, `"type": "secret"`) {
+		t.Fatalf("unexpected sync list metadata: CLI %q, MCP %q", listJSON.stdout, syncListText)
+	}
+	getJSON := runCLI(t, "get", "openai-prod", "--format", "json")
+	syncGetText := mcpText(t, mcp.tool(t, "get", map[string]any{"ref": "openai-prod"}))
+	if getJSON.code != 0 || syncGetText != getJSON.stdout {
+		t.Fatalf("unexpected sync get metadata: CLI exit %d, CLI %q, MCP %q", getJSON.code, getJSON.stdout, syncGetText)
+	}
+
 	// status shows the use grant.
 	status := runCLI(t, "status")
 	if status.code != 0 || !strings.Contains(status.stdout, "grant:") {

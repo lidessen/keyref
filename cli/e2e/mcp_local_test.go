@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -122,7 +123,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 
 	// list: meta only.
 	text := mcpText(t, m.tool(t, "list", nil))
-	if !strings.Contains(text, `"ref": "tok"`) || !strings.Contains(text, `"type": "local"`) {
+	if !strings.Contains(text, `"ref": "tok"`) || !strings.Contains(text, `"type": "secret"`) {
 		t.Fatalf("mcp local list: %q", text)
 	}
 	if strings.Contains(text, `"value"`) {
@@ -132,7 +133,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 
 	// get: the sealed mask, never the secret.
 	text = mcpText(t, m.tool(t, "get", map[string]any{"ref": "tok"}))
-	if !strings.Contains(text, `"masked":`) || !strings.Contains(text, `"expectedCommands"`) {
+	if !strings.Contains(text, `"masked":`) || !strings.Contains(text, `"expected_commands"`) {
 		t.Fatalf("mcp local get: %q", text)
 	}
 	assertNoLocalLeak(t, "mcp local get", text)
@@ -176,10 +177,13 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 	if !strings.Contains(text, `"ref": "tok"`) {
 		t.Fatalf("the running session left its pinned vault: %q", text)
 	}
-	// CLI listing includes every initialized vault. Get still follows
-	// the configured default, which has no vault yet.
-	if run := localRun(t, env, "", "list"); run.code != 0 || !strings.Contains(run.stdout, "tok") {
-		t.Fatalf("CLI list lost an initialized vault: exit %d %q", run.code, run.stderr)
+	// CLI list and get follow the new default. An explicit vault
+	// still selects the initialized local vault.
+	if run := localRun(t, env, "", "list"); run.code != 1 || !strings.Contains(run.stderr, "has no vault yet") {
+		t.Fatalf("CLI list must follow the new default: exit %d %q", run.code, run.stderr)
+	}
+	if run := localRun(t, env, "", "list", "--vault", "local"); run.code != 0 || !strings.Contains(run.stdout, "tok") {
+		t.Fatalf("CLI list did not use the explicit vault: exit %d %q", run.code, run.stderr)
 	}
 	if run := localRun(t, env, "", "get", "tok"); run.code == 0 || !strings.Contains(run.stderr, "has no vault yet") {
 		t.Fatalf("CLI get must follow the new default: exit %d %q", run.code, run.stderr)
@@ -204,5 +208,71 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 	// A local-only installation never grows a cache.sqlite (issue #7).
 	if _, err := os.Stat(filepath.Join(home, "cache.sqlite")); !os.IsNotExist(err) {
 		t.Fatalf("the local MCP server created cache.sqlite")
+	}
+}
+
+func TestCLIMCPMetadataJSONParity(t *testing.T) {
+	_, _, env := localHome(t)
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		r := localRun(t, env, stdin, args...)
+		if r.code != 0 {
+			t.Fatalf("%v exited %d: %s", args, r.code, r.stderr)
+		}
+		return r.stdout
+	}
+	run("", "source", "add", "work")
+	run("", "init", "--vault", "work")
+	run(localSecret, "set", "z-token", "--vault", "work", "--expect-command", "consumer")
+	run(localSecret, "set", "a-ssh", "--vault", "work", "--type", "ssh", "--auth", "password", "--host", "example.com")
+	m := startLocalMCP(t, env, "--vault", "work")
+
+	decode := func(raw string) any {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(raw), &value); err != nil {
+			t.Fatalf("invalid metadata JSON %q: %v", raw, err)
+		}
+		return value
+	}
+	for _, tc := range []struct {
+		tool  string
+		args  map[string]any
+		flags []string
+	}{
+		{"list", nil, nil},
+		{"list", map[string]any{"type": "ssh", "url": "example.com"}, []string{"--type", "ssh", "--url", "example.com"}},
+		{"list", map[string]any{"type": "login"}, []string{"--type", "login"}},
+		{"get", map[string]any{"ref": "z-token"}, []string{"z-token"}},
+		{"get", map[string]any{"ref": "a-ssh"}, []string{"a-ssh"}},
+	} {
+		cli := run("", append([]string{tc.tool, "--vault", "work", "--format", "json"}, tc.flags...)...)
+		mcp := mcpText(t, m.tool(t, tc.tool, tc.args))
+		if !reflect.DeepEqual(decode(cli), decode(mcp)) {
+			t.Fatalf("%s %v: CLI %s, MCP %s", tc.tool, tc.args, cli, mcp)
+		}
+		switch {
+		case tc.args["type"] == "login":
+			if strings.TrimSpace(mcp) != "[]" {
+				t.Fatalf("empty list: %s", mcp)
+			}
+		case tc.tool == "get":
+			entry := decode(mcp).(map[string]any)
+			if entry["vault"] != "work" {
+				t.Fatalf("custom vault metadata: %s", mcp)
+			}
+			key := "expected_commands"
+			if tc.args["ref"] == "a-ssh" {
+				key = "ssh_auth"
+			}
+			if entry[key] == nil {
+				t.Fatalf("missing %s: %s", key, mcp)
+			}
+			for _, legacy := range []string{"source", "expectedCommands", "sshAuth"} {
+				if _, ok := entry[legacy]; ok {
+					t.Fatalf("legacy key %s: %s", legacy, mcp)
+				}
+			}
+		}
 	}
 }

@@ -46,7 +46,7 @@ func (o *owner) putLocalItem(t *testing.T, itemID, ref, masked, secretValue stri
 	}
 	meta := map[string]any{
 		"v": 1, "ref": ref, "name": ref + " name", "description": "local fixture",
-		"type": "totp_seed", "masked": masked, "injectable": true,
+		"type": "token", "masked": masked, "injectable": true,
 		"policy": map[string]any{
 			"sensitivity":  "approval",
 			"allowedHosts": []string{"api.example.com"},
@@ -151,7 +151,7 @@ func TestLocalItemExecFlow(t *testing.T) {
 	// list/get see the local item's meta (masked view only).
 	list := runCLI(t, "list")
 	if list.code != 0 || !strings.Contains(list.stdout, refLocal) || !strings.Contains(list.stdout, maskedLocal) {
-		t.Fatalf("list missing local item meta:\n%s", list.stdout)
+		t.Fatalf("list missing local item meta: exit %d, stdout %q, stderr %q", list.code, list.stdout, list.stderr)
 	}
 	assertNoLeak(t, "list local", list.stdout, list.stderr)
 	get := runCLI(t, "get", refLocal)

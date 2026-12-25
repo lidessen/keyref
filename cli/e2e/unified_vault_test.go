@@ -76,10 +76,10 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 		assertNoLocalLeak(t, strings.Join(args, " "), result.stdout, result.stderr)
 		return result.stdout
 	}
-	list := func(args ...string) []struct{ Ref, Source, Description string } {
+	list := func(args ...string) []struct{ Ref, Vault, Description string } {
 		t.Helper()
 		raw := run("", append([]string{"list", "--format", "json"}, args...)...)
-		var entries []struct{ Ref, Source, Description string }
+		var entries []struct{ Ref, Vault, Description string }
 		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 			t.Fatal(err)
 		}
@@ -87,8 +87,20 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	}
 
 	run(localSecret, "set", "same-ref", "--description", "account entry")
-	if rows := list(); len(rows) != 1 || rows[0].Source != "remote" || rows[0].Description != "account entry" {
+	if rows := list(); len(rows) != 1 || rows[0].Vault != "remote" || rows[0].Description != "account entry" {
 		t.Fatalf("unexpected remote-only list: %+v", rows)
+	}
+
+	for _, tc := range []struct{ flag, value, errorText string }{
+		{"--type", "local", "Use --vault local"},
+		{"--type", "remote", "Use --vault remote"},
+		{"--type", "generic", "invalid credential type"},
+		{"--url", "https://", "invalid URL filter"},
+	} {
+		r := localRun(t, env, "", "list", tc.flag, tc.value)
+		if r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, tc.errorText) {
+			t.Fatalf("list %s %s: exit %d, stdout %q, stderr %q", tc.flag, tc.value, r.code, r.stdout, r.stderr)
+		}
 	}
 
 	run("", "init")
@@ -96,11 +108,11 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 		t.Fatalf("ambiguous write: exit %d, %s", ambiguous.code, ambiguous.stderr)
 	}
 	run(localSecret, "set", "same-ref", "--vault", "local")
-	if rows := list(); len(rows) != 2 || rows[0].Source != "local" || rows[1].Source != "remote" || rows[0].Ref != rows[1].Ref {
+	if rows := list(); len(rows) != 2 || rows[0].Vault != "local" || rows[1].Vault != "remote" || rows[0].Ref != rows[1].Ref {
 		t.Fatalf("unexpected combined list: %+v", rows)
 	}
 	run(localSecret, "set", "same-ref", "--vault", "remote", "--description", "updated")
-	if rows := list("--vault", "remote"); len(rows) != 1 || rows[0].Description != "updated" {
+	if rows := list("--vault", "remote", "--type", "secret"); len(rows) != 1 || rows[0].Description != "updated" {
 		t.Fatalf("unexpected filtered list: %+v", rows)
 	}
 
@@ -110,12 +122,12 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	}
 	run("", "source", "default", "remote")
 	var entry struct {
-		Ref, Source, Description, Masked, Type string
-		Injectable                             bool
+		Ref, Vault, Description, Masked, Type string
+		Injectable                            bool
 	}
 	data := run("", "get", "same-ref", "--format", "json")
 	if err := json.Unmarshal([]byte(data), &entry); err != nil || entry.Ref != "same-ref" ||
-		entry.Source != "remote" || entry.Type != "remote" || entry.Description != "updated" || entry.Masked == "" || !entry.Injectable {
+		entry.Vault != "remote" || entry.Type != "secret" || entry.Description != "updated" || entry.Masked == "" || !entry.Injectable {
 		t.Fatalf("unexpected remote JSON metadata: %+v (%v)", entry, err)
 	}
 	if legacy := run("", "remote", "get", "same-ref"); legacy != "same-ref\t"+entry.Masked+"\n" {

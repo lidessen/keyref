@@ -705,19 +705,22 @@ func runLocalGet(p config.Paths, spec source.Spec, ref, format string, reveal bo
 	if err != nil {
 		return fatalf(1, "could not read %q: %v", ref, err)
 	}
-	e := localEntry(*m)
+	e, err := localEntry(*m, spec.Name)
+	if err != nil {
+		return fatalf(1, "%v", err)
+	}
 	return printEntry(&e, format)
 }
 
 // localEntry renders a local row in the same shape as a synced entry,
 // so an agent only has to understand one list/get format (design §17.4).
-func localEntry(m local.Meta) meta.Entry {
-	entryType := "local"
-	if m.Type == "login" || m.Type == "ssh" {
-		entryType = m.Type
+func localEntry(m local.Meta, vault string) (meta.Entry, error) {
+	entryType, err := meta.NormalizeType(m.Type)
+	if err != nil {
+		return meta.Entry{}, err
 	}
 	return meta.Entry{
-		Username: m.Username, URL: m.URL,
+		Vault: vault, Username: m.Username, URL: m.URL,
 		Host: m.Host, Port: m.Port, SSHAuth: m.SSHAuth, Fingerprint: m.Fingerprint,
 		Ref:              m.Ref,
 		Name:             m.Ref,
@@ -727,7 +730,7 @@ func localEntry(m local.Meta) meta.Entry {
 		Sensitivity:      "standard",
 		Injectable:       true,
 		ExpectedCommands: m.Policy.ExpectedCommands,
-	}
+	}, nil
 }
 
 // localList reads every local entry's meta. The secret column is
@@ -738,15 +741,26 @@ func localList(p config.Paths, spec source.Spec) ([]meta.Entry, int) {
 		return nil, localOpenError(err)
 	}
 	defer vault.Close()
+	entries, err := readLocalEntries(vault, spec.Name)
+	if err != nil {
+		return nil, fatalf(1, "%v", err)
+	}
+	return entries, 0
+}
+
+func readLocalEntries(vault *local.Store, name string) ([]meta.Entry, error) {
 	metas, err := vault.List(context.Background())
 	if err != nil {
-		return nil, fatalf(1, "could not list source %q: %v", spec.Name, err)
+		return nil, fmt.Errorf("could not list vault %q: %w", name, err)
 	}
 	entries := make([]meta.Entry, len(metas))
 	for i, m := range metas {
-		entries[i] = localEntry(m)
+		entries[i], err = localEntry(m, name)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return entries, 0
+	return entries, nil
 }
 
 // readLocalSecret reads one secret from stdin. On a terminal it reads one

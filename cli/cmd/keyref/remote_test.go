@@ -335,7 +335,7 @@ func TestListRemoteSessionFallback(t *testing.T) {
 				if err := json.Unmarshal([]byte(out), &entries); err != nil {
 					t.Fatal(err)
 				}
-				if len(entries) != 1 || entries[0].Ref != "local-token" || entries[0].Source != "local" {
+				if len(entries) != 1 || entries[0].Ref != "local-token" || entries[0].Vault != "local" {
 					t.Fatalf("unexpected entries: %s", out)
 				}
 			} else if out != "" {
@@ -378,18 +378,20 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 		json.NewEncoder(w).Encode([]remote.Item{{ID: id, Metadata: blob}})
 	})
 	for _, tc := range []struct {
-		name                       string
-		args                       []string
-		header, entryType, sources string
+		name   string
+		args   []string
+		vaults []string
 	}{
-		{"auto", nil, "SOURCES", "secret", "local, remote"},
-		{"local", []string{"--vault", "local"}, "SOURCE", "secret", "local"},
-		{"remote", []string{"--vault", "remote"}, "SOURCE", "secret", "remote"},
+		{"auto", nil, []string{"local", "remote"}},
+		{"local", []string{"--vault", "local"}, []string{"local"}},
+		{"remote", []string{"--vault", "remote"}, []string{"remote"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out := remoteCommandOutput(t, func() int { return cmdList(tc.args) })
-			want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", tc.header, "MASKED") +
-				fmt.Sprintf("%-24s %-10s %-16s %s\n", ref, tc.entryType, tc.sources, mask)
+			want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", "VAULT", "MASKED")
+			for _, vault := range tc.vaults {
+				want += fmt.Sprintf("%-24s %-10s %-16s %s\n", ref, "secret", vault, mask)
+			}
 			if code != 0 || out != want {
 				t.Fatalf("exit %d, output %q, want %q", code, out, want)
 			}
@@ -397,8 +399,8 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 	}
 	code, out := remoteCommandOutput(t, func() int { return cmdList([]string{"--format", "json"}) })
 	entries := []meta.Entry{
-		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "local", Source: "local", Masked: mask, Sensitivity: "standard", Injectable: true},
-		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "remote", Source: "remote", Masked: mask, Sensitivity: "standard", Injectable: true},
+		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "secret", Vault: "local", Masked: mask, Sensitivity: "standard", Injectable: true},
+		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "secret", Vault: "remote", Masked: mask, Sensitivity: "standard", Injectable: true},
 	}
 	want, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {

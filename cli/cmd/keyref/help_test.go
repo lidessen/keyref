@@ -130,7 +130,7 @@ func TestMCPCredentialGuidance(t *testing.T) {
 	_, init := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
 	_, listed := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	for _, out := range []string{init, listed} {
-		for _, want := range []string{"local (a single", "login (username and password stored as one item)", "ssh (an SSH private key or password", "Discover entries with list", "{{keyref:REF.username}}", "{{keyref:REF.password}}", "stdin_ref", "ssh_ref"} {
+		for _, want := range []string{"secret (a single", "login (username and password stored as one item)", "ssh (an SSH private key or password", "Discover entries with list", "{{keyref:REF.username}}", "{{keyref:REF.password}}", "stdin_ref", "ssh_ref"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("MCP response missing %q", want)
 			}

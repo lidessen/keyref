@@ -73,7 +73,7 @@ The master key is 32 random bytes. `keyref init` generates one and stores it in 
 
 A local vault stores each row id as an HMAC of the ref, but the ref itself, mask, size, description and policy live in a separately encrypted meta blob; `list` and `get` decrypt only that meta, never the secret. Without the master key the file reveals neither refs nor values. Vaults created before encrypted meta keep working: `get <ref>` returns a conservative `***` mask without decrypting or writing the row. Legacy rows remain absent from `list` until an authorized `exec` reads the secret and backfills its actual mask and size, or `set` replaces the row. The library marks unknown metadata as `Incomplete`; a lost original write time remains zero. Schema migration and backfill are safe across concurrent opens, replacements and deletions.
 
-`get --format json` returns masked metadata, including the username and URL for login items. For local items with expected consumers, `get`, JSON `list`, and MCP metadata include `expectedCommands`. `get --format json` cannot be combined with `--reveal`.
+`get --format json` returns masked metadata, including the username and URL for login items. For local items with expected consumers, `get`, JSON `list`, and MCP metadata include `expected_commands`. `get --format json` cannot be combined with `--reveal`.
 
 `rename` uses the selected local vault. It moves the value and metadata, including the login fields and execution policy, in one transaction. The old ref disappears on success. If the destination exists, both entries are kept. The command takes only refs and a vault name, and its receipt prints only the old and new refs.
 

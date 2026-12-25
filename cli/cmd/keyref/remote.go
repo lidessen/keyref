@@ -640,10 +640,15 @@ func (c *remoteClient) get(ctx context.Context, ref, format string, reveal bool)
 		fmt.Printf("%s\t%s\n", m.Ref, m.Mask)
 		return 0
 	}
-	return printEntry(&meta.Entry{
-		Ref: m.Ref, Name: m.Ref, Type: "remote", Source: source.RemoteName,
+	e := remoteEntry(m)
+	return printEntry(&e, format)
+}
+
+func remoteEntry(m remote.Metadata) meta.Entry {
+	return meta.Entry{
+		Ref: m.Ref, Name: m.Ref, Type: "secret", Vault: source.RemoteName,
 		Masked: m.Mask, Description: m.Description, Sensitivity: "standard", Injectable: true,
-	}, format)
+	}
 }
 
 func (c *remoteClient) openValue(item remote.Item) ([]byte, error) {

@@ -217,7 +217,10 @@ func TestLocalExecOptInAndLoginEntry(t *testing.T) {
 	if !r.Policy.AllowArgv || !exec.ItemAllowsCommand("python3", r.Policy) || !exec.ItemAllowsCommand("sh", r.Policy) || r.Policy.CommandChecks != exec.WarnOnCommandNames {
 		t.Fatalf("policy: %+v", r.Policy)
 	}
-	e := localEntry(m)
+	e, err := localEntry(m, "work")
+	if err != nil || e.Vault != "work" {
+		t.Fatalf("local entry = %+v, err = %v", e, err)
+	}
 	if e.Type != "login" || e.Username != m.Username || e.URL != m.URL || len(e.ExpectedCommands) != 1 || e.ExpectedCommands[0] != "python3" {
 		t.Fatalf("entry: %+v", e)
 	}
@@ -263,5 +266,17 @@ func TestRemoteSourceCommandContract(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestLocalEntryNormalizesSingleValueTypes(t *testing.T) {
+	for _, raw := range []string{"", "local", "remote", "api_key", "token", "password", "note", "generic"} {
+		entry, err := localEntry(local.Meta{Type: raw}, "work")
+		if err != nil || entry.Type != "secret" || entry.Vault != "work" || !entry.Injectable || entry.Sensitivity != "standard" {
+			t.Errorf("localEntry(%q) = %+v, %v", raw, entry, err)
+		}
+	}
+	if _, err := localEntry(local.Meta{Type: "unknown"}, "work"); err == nil || !strings.Contains(err.Error(), "unsupported credential type") {
+		t.Fatalf("unknown type error = %v", err)
 	}
 }

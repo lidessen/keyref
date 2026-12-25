@@ -388,7 +388,7 @@ func TestMCPToolsOnLocalSource(t *testing.T) {
 	if !strings.Contains(text, `"ref": "tok"`) {
 		t.Fatalf("local list missing the entry: %q", text)
 	}
-	if !strings.Contains(text, `"type": "local"`) {
+	if !strings.Contains(text, `"type": "secret"`) {
 		t.Fatalf("local list must share the synced entry shape: %q", text)
 	}
 	if strings.Contains(text, localSecret) {

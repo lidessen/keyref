@@ -11,6 +11,7 @@ import (
 
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/device"
+	"github.com/lidessen/keyref/cli/internal/itemcrypt"
 	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/pair"
 	"github.com/lidessen/keyref/cli/internal/session"
@@ -64,7 +65,7 @@ func TestItemsDecryptsMetaOnlyAndMasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := Items(st, id)
+	entries, err := Items(st, id, "sync")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestItemsDecryptsMetaOnlyAndMasks(t *testing.T) {
 		t.Fatalf("entries %d", len(entries))
 	}
 	e := entries[0]
-	if e.Ref != "openai-prod" || e.Name != "OpenAI production" || e.Type != "api_key" || e.Masked != "sk-****abcd" {
+	if e.Ref != "openai-prod" || e.Name != "OpenAI production" || e.Type != "secret" || e.Vault != "sync" || e.Masked != "sk-****abcd" {
 		t.Fatalf("entry %+v", e)
 	}
 	// The entry has no value field at all: marshalled JSON must not
@@ -88,11 +89,11 @@ func TestItemsDecryptsMetaOnlyAndMasks(t *testing.T) {
 		t.Fatal("entry JSON carries the secret")
 	}
 
-	got, err := Lookup(st, id, "openai-prod")
+	got, err := Lookup(st, id, "sync", "openai-prod")
 	if err != nil || got.Ref != "openai-prod" {
 		t.Fatalf("lookup: %v", err)
 	}
-	if _, err := Lookup(st, id, "nope"); err != ErrUnknownRef {
+	if _, err := Lookup(st, id, "sync", "nope"); err != ErrUnknownRef {
 		t.Fatalf("lookup unknown: %v", err)
 	}
 }
@@ -103,15 +104,34 @@ func TestItemsWithoutViewGrantIsSkipped(t *testing.T) {
 	if err := st.PutItem(&item.Data); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := Items(st, id)
+	entries, err := Items(st, id, "sync")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 0 {
 		t.Fatalf("item without view grant listed: %v", entries)
 	}
-	_, err = Lookup(st, id, "openai-prod")
+	_, err = Lookup(st, id, "sync", "openai-prod")
 	if err != ErrUnknownRef {
 		t.Fatalf("lookup without grant: %v", err)
+	}
+}
+
+func TestSyncEntryNormalizesTypeWithoutChangingPolicy(t *testing.T) {
+	for _, raw := range []string{"", "local", "remote", "api_key", "token", "password", "note", "generic", "secret", "login", "ssh"} {
+		want := "secret"
+		if raw == "login" || raw == "ssh" {
+			want = raw
+		}
+		for _, injectable := range []bool{false, true} {
+			m := &itemcrypt.Meta{Type: raw, Injectable: injectable, Policy: itemcrypt.MetaPolicy{Sensitivity: "approval"}}
+			entry, err := syncEntry(m, "sync")
+			if err != nil || entry.Type != want || entry.Injectable != injectable || entry.Sensitivity != "approval" || entry.Vault != "sync" {
+				t.Errorf("syncEntry(%q) = %+v, %v", raw, entry, err)
+			}
+		}
+	}
+	if _, err := syncEntry(&itemcrypt.Meta{Type: "unknown"}, "sync"); err == nil || !strings.Contains(err.Error(), "unsupported credential type") {
+		t.Fatalf("unknown type error = %v", err)
 	}
 }

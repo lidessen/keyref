@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/config"
@@ -205,11 +204,7 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 			remoteWarning = "remote session expired (run keyref remote login)"
 		}
 		for _, m := range metas {
-			entries = append(entries, meta.Entry{
-				Ref: m.Ref, Name: m.Ref, Type: "remote", Source: source.RemoteName,
-				Masked: m.Mask, Description: m.Description, Sensitivity: "standard",
-				Injectable: true,
-			})
+			entries = append(entries, remoteEntry(m))
 		}
 	}
 	for _, spec := range specs {
@@ -218,24 +213,15 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 		if spec.Kind == source.KindLocal {
 			rows, code = localList(p, spec)
 		} else {
-			rows, code = syncList(p)
+			rows, code = syncList(p, spec.Name)
 		}
 		if code != 0 {
 			return code
-		}
-		for i := range rows {
-			rows[i].Source = spec.Name
 		}
 		entries = append(entries, rows...)
 	}
 	if remoteWarning != "" {
 		fmt.Fprintf(os.Stderr, "keyref: warning: %s\n", remoteWarning)
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].Ref == entries[j].Ref {
-			return entries[i].Source < entries[j].Source
-		}
-		return entries[i].Ref < entries[j].Ref
-	})
 	return printEntries(filterEntries(entries, filter), format)
 }
