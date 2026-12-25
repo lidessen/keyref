@@ -21,8 +21,8 @@ func TestSetValueSemantics(t *testing.T) {
 	if set.code != 0 {
 		t.Fatalf("set exit %d: %s", set.code, set.stderr)
 	}
-	if !strings.Contains(set.stdout, `created "trimmed"`) {
-		t.Fatalf("set did not report creation: %q", set.stdout)
+	if !strings.Contains(set.stdout, "Set local/trimmed") {
+		t.Fatalf("set did not report receipt: %q", set.stdout)
 	}
 	reveal := localRevealRun(t, env, "get", "trimmed", "--reveal")
 	if reveal.code != 0 || reveal.stdout != localSecret {
@@ -44,8 +44,8 @@ func TestSetValueSemantics(t *testing.T) {
 	if replace.code != 0 {
 		t.Fatalf("second set exit %d: %s", replace.code, replace.stderr)
 	}
-	if !strings.Contains(replace.stdout, `replaced "trimmed"`) {
-		t.Fatalf("second set did not report replacement: %q", replace.stdout)
+	if !strings.Contains(replace.stdout, "Set local/trimmed") {
+		t.Fatalf("second set did not report receipt: %q", replace.stdout)
 	}
 	reveal = localRevealRun(t, env, "get", "trimmed", "--reveal")
 	if reveal.code != 0 || reveal.stdout != localSecret {

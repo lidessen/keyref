@@ -63,7 +63,7 @@ func TestRemoteLoginAndStatus(t *testing.T) {
 	if flows.Load() != 2 || checks.Load() != 1 {
 		t.Fatalf("after force got %d flows and %d checks", flows.Load(), checks.Load())
 	}
-	active := "source: remote (remote)\norigin: " + server.URL + "\nsession: active (expires " + exp.Format(time.RFC3339)
+	active := "source: remote\norigin: " + server.URL + "\nsession: active (expires " + exp.Format(time.RFC3339)
 	run(active, "status", "--vault", "remote")
 	run(active, "remote", "status")
 	run(active, "status")

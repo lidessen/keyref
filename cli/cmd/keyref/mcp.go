@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/lidessen/keyref/cli/internal/approval"
@@ -242,12 +241,31 @@ type mcpContent struct {
 	Text string `json:"text"`
 }
 
-// textResult wraps one text payload as a successful result.
+// textResult wraps one text payload as a result.
 func textResult(text string, isError bool) mcpCallResult {
 	return mcpCallResult{
 		Content: []mcpContent{{Type: "text", Text: text}},
 		IsError: isError,
 	}
+}
+
+type mcpToolError struct {
+	ExitCode int    `json:"exit_code"`
+	Message  string `json:"message"`
+}
+
+func mcpErrorResult(code int, message string) mcpCallResult {
+	data, err := marshalJSON(mcpToolError{ExitCode: code, Message: message})
+	if err != nil {
+		data = []byte(fmt.Sprintf(`{"exit_code":%d,"message":"internal encode failure"}`, code))
+	}
+	return textResult(string(data), true)
+}
+
+type mcpExecResult struct {
+	ExitCode int    `json:"exit_code"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
 }
 
 // mcpExecArgs is the exec tool's argument object, mirroring the CLI
@@ -267,7 +285,7 @@ type mcpExecArgs struct {
 func (s *mcpServer) toolsCall(params json.RawMessage) (result any, rpcErr *mcpError) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			result = textResult(fmt.Sprintf("keyref: internal error: %v\nexit_code: 1", rec), true)
+			result = mcpErrorResult(1, fmt.Sprintf("keyref: internal error: %v", rec))
 			rpcErr = nil
 		}
 	}()
@@ -278,7 +296,7 @@ func (s *mcpServer) toolsCall(params json.RawMessage) (result any, rpcErr *mcpEr
 	dec := json.NewDecoder(bytes.NewReader(params))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		return textResult("keyref: invalid tools/call arguments: "+err.Error()+"\nexit_code: 2", true), nil
+		return mcpErrorResult(2, "keyref: invalid tools/call arguments: "+err.Error()), nil
 	}
 	switch p.Name {
 	case "list":
@@ -288,7 +306,7 @@ func (s *mcpServer) toolsCall(params json.RawMessage) (result any, rpcErr *mcpEr
 	case "exec":
 		return s.toolExec(p.Arguments)
 	default:
-		return textResult(fmt.Sprintf("keyref: unknown tool %q (available: list, get, exec)", p.Name)+"\nexit_code: 2", true), nil
+		return mcpErrorResult(2, fmt.Sprintf("keyref: unknown tool %q (available: list, get, exec)", p.Name)), nil
 	}
 }
 
@@ -327,7 +345,7 @@ func (s *mcpServer) ensureInit() error {
 	return nil
 }
 
-// toolList mirrors `keyref list --format json` for the session's
+// toolList mirrors `keyref list --json` for the session's
 // source: the same meta layer on both backends, never a secret.
 func (s *mcpServer) toolList(args json.RawMessage) (any, *mcpError) {
 	var filter listFilter
@@ -335,24 +353,24 @@ func (s *mcpServer) toolList(args json.RawMessage) (any, *mcpError) {
 		dec := json.NewDecoder(bytes.NewReader(args))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&filter); err != nil {
-			return textResult("keyref: invalid list arguments: "+err.Error()+"\nexit_code: 2", true), nil
+			return mcpErrorResult(2, "keyref: invalid list arguments: "+err.Error()), nil
 		}
 	}
 	if err := filter.validate(); err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 2", true), nil
+		return mcpErrorResult(2, "keyref: "+err.Error()), nil
 	}
 	if s.spec.Kind == source.KindLocal {
 		return s.toolListLocal(filter)
 	}
 	if err := s.ensureInit(); err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	if locked(s.p) {
-		return textResult("keyref: session is locked; run keyref unlock\nexit_code: 12", true), nil
+		return mcpErrorResult(12, "keyref: session is locked; run keyref unlock"), nil
 	}
 	entries, err := meta.Items(s.st, s.id, s.spec.Name)
 	if err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	return metadataToolResult(encodeEntries(filterEntries(entries, filter)))
 }
@@ -368,14 +386,14 @@ func (s *mcpServer) toolListLocal(filter listFilter) (any, *mcpError) {
 	defer vault.Close()
 	entries, err := readLocalEntries(vault, s.spec.Name)
 	if err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	return metadataToolResult(encodeEntries(filterEntries(entries, filter)))
 }
 
 func metadataToolResult(data []byte, err error) (any, *mcpError) {
 	if err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	return textResult(string(data)+"\n", false), nil
 }
@@ -384,10 +402,10 @@ func metadataToolResult(data []byte, err error) (any, *mcpError) {
 // message the CLI prints, with a locked session reported as exit 12
 // (design §17.8) — never as a message on the process stderr.
 func localToolError(err error) mcpCallResult {
-	return textResult(fmt.Sprintf("keyref: %v\nexit_code: %d", err, localOpenCode(err)), true)
+	return mcpErrorResult(localOpenCode(err), fmt.Sprintf("keyref: %v", err))
 }
 
-// toolGet mirrors `keyref get <ref> --format json`.
+// toolGet mirrors `keyref get <ref> --json`.
 func (s *mcpServer) toolGet(args json.RawMessage) (any, *mcpError) {
 	var p struct {
 		Ref string `json:"ref"`
@@ -395,23 +413,23 @@ func (s *mcpServer) toolGet(args json.RawMessage) (any, *mcpError) {
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil || p.Ref == "" {
-		return textResult("keyref: get requires {\"ref\": \"...\"}\nexit_code: 2", true), nil
+		return mcpErrorResult(2, `keyref: get requires {"ref": "..."}`), nil
 	}
 	if s.spec.Kind == source.KindLocal {
 		return s.toolGetLocal(p.Ref)
 	}
 	if err := s.ensureInit(); err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	if locked(s.p) {
-		return textResult("keyref: session is locked; run keyref unlock\nexit_code: 12", true), nil
+		return mcpErrorResult(12, "keyref: session is locked; run keyref unlock"), nil
 	}
 	e, err := meta.Lookup(s.st, s.id, s.spec.Name, p.Ref)
 	if errors.Is(err, meta.ErrUnknownRef) || errors.Is(err, meta.ErrNoViewGrant) {
-		return textResult(fmt.Sprintf("keyref: unknown ref %q\nexit_code: 11", p.Ref), true), nil
+		return mcpErrorResult(11, fmt.Sprintf("keyref: unknown ref %q", p.Ref)), nil
 	}
 	if err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	return metadataToolResult(encodeEntry(e))
 }
@@ -426,30 +444,30 @@ func (s *mcpServer) toolGetLocal(ref string) (any, *mcpError) {
 	defer vault.Close()
 	m, err := vault.Stat(context.Background(), ref)
 	if errors.Is(err, local.ErrNotFound) {
-		return textResult(fmt.Sprintf("keyref: unknown ref %q\nexit_code: 11", ref), true), nil
+		return mcpErrorResult(11, fmt.Sprintf("keyref: unknown ref %q", ref)), nil
 	}
 	if err != nil {
-		return textResult(fmt.Sprintf("keyref: could not read %q: %v\nexit_code: 1", ref, err), true), nil
+		return mcpErrorResult(1, fmt.Sprintf("keyref: could not read %q: %v", ref, err)), nil
 	}
 	e, err := localEntry(*m, s.spec.Name)
 	if err != nil {
-		return textResult("keyref: "+err.Error()+"\nexit_code: 1", true), nil
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
 	return metadataToolResult(encodeEntry(&e))
 }
 
 // toolExec mirrors `keyref exec`: the shared runExecCore performs the
 // policy checks, the approval flow, the spawn and the redaction; the
-// MCP result carries the redacted output and the exit code.
+// MCP result carries compact JSON with exit_code, stdout, and stderr.
 func (s *mcpServer) toolExec(args json.RawMessage) (any, *mcpError) {
 	var a mcpExecArgs
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&a); err != nil {
-		return textResult("keyref: invalid exec arguments: "+err.Error()+"\nexit_code: 2", true), nil
+		return mcpErrorResult(2, "keyref: invalid exec arguments: "+err.Error()), nil
 	}
 	if len(a.Argv) == 0 {
-		return textResult("keyref: exec requires a non-empty argv\nexit_code: 2", true), nil
+		return mcpErrorResult(2, "keyref: exec requires a non-empty argv"), nil
 	}
 	// Sorted, so a request with two invalid entries reports the same
 	// error every time (issue #3).
@@ -480,13 +498,15 @@ func (s *mcpServer) toolExec(args json.RawMessage) (any, *mcpError) {
 		Stdout: &out,
 		Stderr: &errBuf,
 	})
-	var text strings.Builder
-	text.WriteString(out.String())
-	if errBuf.Len() > 0 {
-		text.WriteString(errBuf.String())
+	data, err := marshalJSON(mcpExecResult{
+		ExitCode: code,
+		Stdout:   out.String(),
+		Stderr:   errBuf.String(),
+	})
+	if err != nil {
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
 	}
-	fmt.Fprintf(&text, "exit_code: %d\n", code)
-	return textResult(text.String(), code != 0), nil
+	return textResult(string(data), code != 0), nil
 }
 
 // approvalTimeoutFromSeconds maps the exec tool's timeout (seconds) to

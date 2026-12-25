@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,8 +19,8 @@ import (
 )
 
 type doctorReport struct {
-	Source               string `json:"source"`
-	SourceReason         string `json:"source_reason"`
+	Vault                string `json:"vault"`
+	VaultReason          string `json:"vault_reason"`
 	Directory            string `json:"directory"`
 	DirectoryPermissions string `json:"directory_permissions"`
 	Store                string `json:"store"`
@@ -184,7 +183,7 @@ func inspectDoctor(p config.Paths, override string) (doctorReport, error) {
 		return report, err
 	}
 	spec := sel.Spec
-	report.Source, report.SourceReason = spec.Name, string(sel.Reason)
+	report.Vault, report.VaultReason = spec.Name, string(sel.Reason)
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err == nil {
 		report.TTYAvailable = term.IsTerminal(int(tty.Fd()))
@@ -250,15 +249,12 @@ func cmdDoctor(args []string) int {
 		return fatalf(1, "cannot resolve source: %v", err)
 	}
 	if *jsonOut {
-		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
-			return fatalf(1, "cannot write report")
-		}
-		return 0
+		return printJSON(report)
 	}
 	key := "unknown"
 	if report.KeyAvailable != nil {
 		key = yesNo(*report.KeyAvailable)
 	}
-	fmt.Printf("source: %s (%s)\ndirectory: %s (%s)\nstore: %s (%s)\nkey available: %s (%s)\n/dev/tty: %s\nschema: %s\n", report.Source, report.SourceReason, report.Directory, report.DirectoryPermissions, report.Store, report.StorePermissions, key, report.KeySource, yesNo(report.TTYAvailable), report.Schema)
+	fmt.Printf("vault: %s (%s)\ndirectory: %s (%s)\nstore: %s (%s)\nkey available: %s (%s)\n/dev/tty: %s\nschema: %s\n", report.Vault, report.VaultReason, report.Directory, report.DirectoryPermissions, report.Store, report.StorePermissions, key, report.KeySource, yesNo(report.TTYAvailable), report.Schema)
 	return 0
 }

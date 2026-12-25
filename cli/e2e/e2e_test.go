@@ -906,7 +906,7 @@ func testEndToEnd(t *testing.T) {
 	}
 	assertNoLeak(t, "list", list.stdout, list.stderr)
 
-	listJSON := runCLI(t, "list", "--format", "json")
+	listJSON := runCLI(t, "list", "--json")
 	if listJSON.code != 0 || !strings.Contains(listJSON.stdout, "\"masked\"") {
 		t.Fatalf("list json: %d %s", listJSON.code, listJSON.stdout)
 	}
@@ -923,11 +923,11 @@ func testEndToEnd(t *testing.T) {
 
 	mcp := startLocalMCP(t, cliEnv(), "--vault", "sync")
 	syncListText := mcpText(t, mcp.tool(t, "list", map[string]any{"type": "secret"}))
-	if syncListText != listJSON.stdout || !strings.Contains(syncListText, `"vault": "sync"`) ||
-		!strings.Contains(syncListText, `"type": "secret"`) {
+	if syncListText != listJSON.stdout || !strings.Contains(syncListText, `"vault":"sync"`) ||
+		!strings.Contains(syncListText, `"type":"secret"`) {
 		t.Fatalf("unexpected sync list metadata: CLI %q, MCP %q", listJSON.stdout, syncListText)
 	}
-	getJSON := runCLI(t, "get", "openai-prod", "--format", "json")
+	getJSON := runCLI(t, "get", "openai-prod", "--json")
 	syncGetText := mcpText(t, mcp.tool(t, "get", map[string]any{"ref": "openai-prod"}))
 	if getJSON.code != 0 || syncGetText != getJSON.stdout {
 		t.Fatalf("unexpected sync get metadata: CLI exit %d, CLI %q, MCP %q", getJSON.code, getJSON.stdout, syncGetText)

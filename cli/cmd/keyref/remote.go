@@ -176,13 +176,19 @@ func cmdRemote(args []string) int {
 	}
 	fs := flag.NewFlagSet("remote "+cmd, flag.ContinueOnError)
 	var doc commandHelp
-	var reveal, raw bool
+	var reveal, raw, jsonOut bool
 	var envs multiFlag
 	switch cmd {
 	case "status":
 		doc = commandHelp{summary: "Report remote vault session status.", examples: []string{"keyref remote status"}}
 	case "logout":
-		doc = commandHelp{summary: "End the remote vault session.", examples: []string{"keyref remote logout"}}
+		fs.BoolVar(&jsonOut, "json", false, "output compact JSON")
+		doc = commandHelp{
+			args:     "[--json]",
+			summary:  "End the remote vault session.",
+			groups:   []flagGroup{{"Output", []string{"json"}}},
+			examples: []string{"keyref remote logout", "keyref remote logout --json"},
+		}
 	case "list":
 		doc = commandHelp{summary: "List remote refs and masks.", examples: []string{"keyref remote list"}}
 	case "delete":
@@ -296,7 +302,7 @@ func cmdRemote(args []string) int {
 		if err := ks.Delete(remoteKeyringService, slot); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 			return fatalf(1, "could not clear remote login state")
 		}
-		return 0
+		return printReceipt(jsonOut, writeReceipt{Action: "logout", Vault: source.RemoteName}, "Logged out of remote")
 	case "list":
 		metas, err := c.listMetadata(ctx)
 		if err != nil {
@@ -308,15 +314,18 @@ func cmdRemote(args []string) int {
 		}
 		return 0
 	case "get":
-		return c.get(ctx, positionals[0], "", reveal)
+		return c.get(ctx, positionals[0], true, false, reveal)
 	case "delete":
 		id := remote.ItemID(c.session.VaultKey, positionals[0])
 		if err := c.request(ctx, http.MethodDelete, "items/"+id, nil, nil); err != nil {
 			return remoteFail(err)
 		}
-		return 0
+		return printReceipt(false, writeReceipt{Action: "delete", Vault: source.RemoteName, Ref: positionals[0]}, fmt.Sprintf("Deleted %s/%s", source.RemoteName, positionals[0]))
 	case "set":
-		return c.putFromStdin(ctx, positionals[0], raw, "")
+		if code := c.putFromStdin(ctx, positionals[0], raw, ""); code != 0 {
+			return code
+		}
+		return printReceipt(false, writeReceipt{Action: "set", Vault: source.RemoteName, Ref: positionals[0]}, fmt.Sprintf("Set %s/%s", source.RemoteName, positionals[0]))
 	case "exec":
 		return c.runExec(ctx, execOptions{
 			EnvRefs: envs, Argv: argv, Stdout: os.Stdout, Stderr: os.Stderr,
@@ -414,10 +423,50 @@ func remoteSessionExpired(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.status == http.StatusUnauthorized
 }
 
-func statusRemote(p config.Paths) int {
+func collectRemoteStatus(p config.Paths) (vaultStatus, int) {
 	origin := config.Origin(p)
+	res := vaultStatus{
+		Vault:  source.RemoteName,
+		Kind:   string(source.KindRemote),
+		Origin: origin,
+	}
 	c, err := remoteClientForOrigin(origin)
 	if err != nil {
+		// Malformed configuration may contain embedded credentials.
+		if strings.ContainsAny(origin, "@?#\r\n") {
+			origin = "(redacted)"
+		}
+		return res, fatalf(1, "invalid remote origin: %s", origin)
+	}
+	ks, ksErr := secretStoreReadOnlyOrError()
+	if ksErr != nil {
+		res.Session = "not_signed_in"
+		return res, 0
+	}
+	err = c.loadSession(p, ks)
+	if err != nil {
+		res.Session = "not_signed_in"
+		return res, 0
+	}
+	defer clear(c.session.VaultKey)
+	info, err := c.sessionInfo(context.Background())
+	switch {
+	case err == nil:
+		exp := time.UnixMilli(info.ExpiresAt).UTC()
+		res.Session = "active"
+		res.ExpiresAt = exp.Format(time.RFC3339)
+	case remoteSessionExpired(err):
+		res.Session = "expired"
+	default:
+		res.Session = "unreachable"
+		res.Error = err.Error()
+	}
+	return res, 0
+}
+
+func statusRemote(p config.Paths) int {
+	origin := config.Origin(p)
+	if _, err := remoteClientForOrigin(origin); err != nil {
 		// Malformed configuration may contain embedded credentials.
 		if strings.ContainsAny(origin, "@?#\r\n") {
 			origin = "(redacted)"
@@ -425,27 +474,21 @@ func statusRemote(p config.Paths) int {
 		fmt.Printf("origin: %s (invalid)\n", origin)
 		return 1
 	}
-	fmt.Printf("origin: %s\n", origin)
-	ks, ksErr := secretStoreReadOnlyOrError()
-	if ksErr != nil {
-		fmt.Println("session: not signed in (run keyref remote login)")
-		return 0
+	res, code := collectRemoteStatus(p)
+	if code != 0 {
+		return code
 	}
-	err = c.loadSession(p, ks)
-	if err != nil {
-		fmt.Println("session: not signed in (run keyref remote login)")
-		return 0
-	}
-	defer clear(c.session.VaultKey)
-	info, err := c.sessionInfo(context.Background())
-	switch {
-	case err == nil:
-		exp := time.UnixMilli(info.ExpiresAt).UTC()
-		fmt.Printf("session: active (expires %s, %s remaining)\n", exp.Format(time.RFC3339), time.Until(exp).Round(time.Second))
-	case remoteSessionExpired(err):
+	fmt.Printf("origin: %s\n", res.Origin)
+	switch res.Session {
+	case "active":
+		exp, _ := time.Parse(time.RFC3339, res.ExpiresAt)
+		fmt.Printf("session: active (expires %s, %s remaining)\n", res.ExpiresAt, time.Until(exp).Round(time.Second))
+	case "expired":
 		fmt.Println("session: expired (run keyref remote login)")
+	case "unreachable":
+		fmt.Printf("session: unreachable (%s)\n", res.Error)
 	default:
-		fmt.Printf("session: unreachable (%v)\n", err)
+		fmt.Println("session: not signed in (run keyref remote login)")
 	}
 	return 0
 }
@@ -617,7 +660,7 @@ func (c *remoteClient) item(ctx context.Context, ref string, metaOnly bool) (rem
 	return i, err
 }
 
-func runRemoteGet(p config.Paths, ref, format string, reveal bool) int {
+func runRemoteGet(p config.Paths, ref string, jsonOut, reveal bool) int {
 	if !local.ValidRef(ref) {
 		return usageError("remote get", "invalid remote ref")
 	}
@@ -628,11 +671,11 @@ func runRemoteGet(p config.Paths, ref, format string, reveal bool) int {
 	defer clear(c.session.VaultKey)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return c.get(ctx, ref, format, reveal)
+	return c.get(ctx, ref, false, jsonOut, reveal)
 }
 
-// An empty format preserves the tab-separated output of keyref remote get.
-func (c *remoteClient) get(ctx context.Context, ref, format string, reveal bool) int {
+// rawTab preserves the tab-separated output of keyref remote get.
+func (c *remoteClient) get(ctx context.Context, ref string, rawTab, jsonOut, reveal bool) int {
 	if reveal {
 		if err := confirmReveal(ref); err != nil {
 			return fatalf(exitcode.PolicyRejection, "%v", err)
@@ -657,12 +700,12 @@ func (c *remoteClient) get(ctx context.Context, ref, format string, reveal bool)
 		}
 		return 0
 	}
-	if format == "" {
+	if rawTab {
 		fmt.Printf("%s\t%s\n", m.Ref, m.Mask)
 		return 0
 	}
 	e := remoteEntry(m)
-	return printEntry(&e, format)
+	return printEntry(&e, jsonOut)
 }
 
 func remoteEntry(m remote.Metadata) meta.Entry {

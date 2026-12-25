@@ -268,8 +268,8 @@ func TestApprovalExecFlow(t *testing.T) {
 	// list/get work on meta alone (view grant only) — the approval item
 	// is visible and masked, with sensitivity reported.
 	get := runCLI(t, "get", refApproval)
-	if get.code != 0 || !strings.Contains(get.stdout, "masked: sk-****eeee") ||
-		!strings.Contains(get.stdout, "sensitivity: approval") {
+	if get.code != 0 || !strings.Contains(get.stdout, "Masked:       sk-****eeee") ||
+		!strings.Contains(get.stdout, "Sensitivity:  approval") {
 		t.Fatalf("get approval item: %d\n%s", get.code, get.stdout)
 	}
 	assertNoLeak(t, "get approval", get.stdout, get.stderr)
@@ -643,7 +643,7 @@ func TestMCPFlow(t *testing.T) {
 		},
 	})
 	text = mcpText(t, ex)
-	if !strings.Contains(text, "K=<redacted:openai-prod>") || !strings.Contains(text, "exit_code: 0") {
+	if !strings.Contains(text, "K=<redacted:openai-prod>") || !strings.Contains(text, `"exit_code":0`) {
 		t.Fatalf("mcp exec result wrong: %q", text)
 	}
 	assertNoLeak(t, "mcp exec", text)
@@ -657,7 +657,7 @@ func TestMCPFlow(t *testing.T) {
 		},
 	})
 	text = mcpText(t, bad)
-	if !strings.Contains(text, "exit_code: 11") {
+	if !strings.Contains(text, `"exit_code":11`) {
 		t.Fatalf("mcp exec unknown ref must map to exit 11: %q", text)
 	}
 	if res, ok := bad["result"].(map[string]any); !ok || res["isError"] != true {

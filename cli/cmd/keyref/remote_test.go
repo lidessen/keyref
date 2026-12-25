@@ -203,7 +203,7 @@ func TestRemoteStatus(t *testing.T) {
 		}
 		for _, cmd := range commands {
 			code, out := remoteCommandOutput(t, cmd.run)
-			header := "source: remote (remote)\norigin: " + remoteTestOrigin + "\n"
+			header := "source: remote\norigin: " + remoteTestOrigin + "\n"
 			if code != 0 || !strings.HasPrefix(out, header+want) {
 				t.Errorf("%s exit %d, stdout %q, want prefix %q", cmd.name, code, out, header+want)
 			}
@@ -302,7 +302,7 @@ func TestListRemoteSessionFallback(t *testing.T) {
 					io.WriteString(w, "[]")
 				}
 			})
-			args := []string{"--format", "json"}
+			args := []string{"--json"}
 			if tc.explicit {
 				args = append(args, "--vault", "remote")
 			}
@@ -388,21 +388,21 @@ func TestListEquivalentSecretsAcrossVaults(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out := remoteCommandOutput(t, func() int { return cmdList(tc.args) })
-			want := fmt.Sprintf("%-24s %-10s %-16s %s\n", "REF", "TYPE", "VAULT", "MASKED")
+			want := "VAULT\tREF\tTYPE\tMASKED\n"
 			for _, vault := range tc.vaults {
-				want += fmt.Sprintf("%-24s %-10s %-16s %s\n", ref, "secret", vault, mask)
+				want += fmt.Sprintf("%s\t%s\t%s\t%s\n", vault, ref, "secret", mask)
 			}
 			if code != 0 || out != want {
 				t.Fatalf("exit %d, output %q, want %q", code, out, want)
 			}
 		})
 	}
-	code, out := remoteCommandOutput(t, func() int { return cmdList([]string{"--format", "json"}) })
+	code, out := remoteCommandOutput(t, func() int { return cmdList([]string{"--json"}) })
 	entries := []meta.Entry{
 		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "secret", Vault: "local", Masked: mask, Sensitivity: "standard", Injectable: true},
 		{Ref: ref, Name: ref, Description: "mcp test entry", Type: "secret", Vault: "remote", Masked: mask, Sensitivity: "standard", Injectable: true},
 	}
-	want, err := json.MarshalIndent(entries, "", "  ")
+	want, err := marshalJSON(entries)
 	if err != nil {
 		t.Fatal(err)
 	}

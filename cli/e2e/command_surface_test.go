@@ -30,7 +30,7 @@ func TestLocalOnlyInstallNeverCreatesCache(t *testing.T) {
 	if status.code != 0 {
 		t.Fatalf("status exit %d: %s", status.code, status.stderr)
 	}
-	for _, want := range []string{"source: local (local)", "vault:", "(exists)", "key: keyring", "locked: no"} {
+	for _, want := range []string{"source: local\n", "vault:", "(exists)", "key: keyring", "locked: no"} {
 		if !strings.Contains(status.stdout, want) {
 			t.Fatalf("status output missing %q:\n%s", want, status.stdout)
 		}
@@ -56,7 +56,7 @@ func TestLocalOnlyInstallNeverCreatesCache(t *testing.T) {
 	if all.code != 0 {
 		t.Fatalf("status --all exit %d: %s", all.code, all.stderr)
 	}
-	for _, want := range []string{"source: local (local)", "source: sync (sync)", "pairing: not paired"} {
+	for _, want := range []string{"source: local\n", "source: sync\n", "pairing: not paired"} {
 		if !strings.Contains(all.stdout, want) {
 			t.Fatalf("status --all output missing %q:\n%s", want, all.stdout)
 		}

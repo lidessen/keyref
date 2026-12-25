@@ -106,15 +106,23 @@ func TestListFiltersCLIAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, format := range []string{"text", "json"} {
-		t.Run(format, func(t *testing.T) {
+	for _, jsonOut := range []bool{false, true} {
+		name := "text"
+		if jsonOut {
+			name = "json"
+		}
+		t.Run(name, func(t *testing.T) {
 			r, w, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
 			old := os.Stdout
 			os.Stdout = w
-			code := cmdList([]string{"--vault", spec.Name, "--type", "LOGIN", "--url", "https://github.com/login", "--format", format})
+			args := []string{"--vault", spec.Name, "--type", "LOGIN", "--url", "https://github.com/login"}
+			if jsonOut {
+				args = append(args, "--json")
+			}
+			code := cmdList(args)
 			os.Stdout = old
 			w.Close()
 			out, err := io.ReadAll(r)
@@ -123,7 +131,7 @@ func TestListFiltersCLIAndMCP(t *testing.T) {
 				t.Fatalf("list exit %d, read: %v", code, err)
 			}
 			assertFilteredList(t, string(out))
-			if format == "json" && !json.Valid(out) {
+			if jsonOut && !json.Valid(out) {
 				t.Fatalf("invalid JSON: %s", out)
 			}
 		})
@@ -135,7 +143,7 @@ func TestListFiltersCLIAndMCP(t *testing.T) {
 	}
 	assertFilteredList(t, raw)
 	resp, _ = mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list","arguments":{"url":42}}}`)
-	if text := mcpText(t, resp); !strings.Contains(text, "exit_code: 2") {
+	if text := mcpText(t, resp); !strings.Contains(text, `"exit_code":2`) {
 		t.Fatalf("invalid arguments: %s", text)
 	}
 	for _, tool := range mcpTools() {
@@ -179,7 +187,7 @@ func TestInvalidListFiltersCLIAndMCP(t *testing.T) {
 			}
 			req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list","arguments":{%q:%q}}}`, tc.field, tc.value)
 			resp, _ := mcpRoundTrip(t, srv, req)
-			if got := mcpText(t, resp); !strings.Contains(got, "exit_code: 2") || !strings.Contains(got, tc.message) {
+			if got := mcpText(t, resp); !strings.Contains(got, `"exit_code":2`) || !strings.Contains(got, tc.message) {
 				t.Fatalf("unexpected MCP error: %q", got)
 			}
 		})

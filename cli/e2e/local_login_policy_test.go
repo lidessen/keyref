@@ -24,7 +24,7 @@ func TestLocalLoginAndPolicyOptIn(t *testing.T) {
 	if r := localRun(t, env, password, "set", "login", "--username", user, "--url", "https://example.test", "--allow-argv"); r.code != 0 {
 		t.Fatalf("set: %s", r.stderr)
 	}
-	for _, args := range [][]string{{"get", "login", "--format", "json"}, {"list", "--format", "json"}} {
+	for _, args := range [][]string{{"get", "login", "--json"}, {"list", "--json"}} {
 		r := localRun(t, env, "", args...)
 		if r.code != 0 || !json.Valid([]byte(r.stdout)) || !strings.Contains(r.stdout, user) || !strings.Contains(r.stdout, "https://example.test") || strings.Contains(r.stdout, password) {
 			t.Fatalf("metadata: exit %d %s %s", r.code, r.stdout, r.stderr)
@@ -95,7 +95,7 @@ func TestLocalLoginFields(t *testing.T) {
 		t.Fatal(r.stderr)
 	}
 	r := localRun(t, env, "", "get", "login")
-	if r.code != 0 || !strings.Contains(r.stdout, "username: "+user) || !strings.Contains(r.stdout, "url: https://example.test") {
+	if r.code != 0 || !strings.Contains(r.stdout, "Username:           "+user) || !strings.Contains(r.stdout, "URL:                https://example.test") {
 		t.Fatalf("get: %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	digest := sha256.Sum256([]byte(user + "\n" + password))
@@ -133,7 +133,7 @@ func TestLocalLoginFields(t *testing.T) {
 	m := startLocalMCP(t, env)
 	m.call(t, "initialize", map[string]any{"protocolVersion": "2024-11-05"})
 	text := mcpText(t, m.tool(t, "exec", map[string]any{"argv": []any{helperBin, "fields", "env", hash}, "env": map[string]any{"USER": "login.username", "PASS": "login.password"}}))
-	if !strings.Contains(text, "exit_code: 0") || strings.Contains(text, user) || strings.Contains(text, password) {
+	if !strings.Contains(text, `"exit_code":0`) || strings.Contains(text, user) || strings.Contains(text, password) {
 		t.Fatalf("MCP exec: %q", text)
 	}
 }

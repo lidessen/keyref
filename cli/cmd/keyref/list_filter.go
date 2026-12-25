@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -81,24 +79,18 @@ func filterEntries(entries []meta.Entry, filter listFilter) []meta.Entry {
 		}
 		out = append(out, e)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Ref == out[j].Ref {
-			return out[i].Vault < out[j].Vault
-		}
-		return out[i].Ref < out[j].Ref
-	})
-	return out
+	return sortEntries(out)
 }
 
 func encodeEntries(entries []meta.Entry) ([]byte, error) {
 	if entries == nil {
 		entries = []meta.Entry{}
 	}
-	return json.MarshalIndent(entries, "", "  ")
+	return marshalJSON(entries)
 }
 
 func encodeEntry(entry *meta.Entry) ([]byte, error) {
-	return json.MarshalIndent(entry, "", "  ")
+	return marshalJSON(entry)
 }
 
 func printMetadataJSON(data []byte, err error) int {

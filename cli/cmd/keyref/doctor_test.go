@@ -48,7 +48,7 @@ func TestDoctorLocalMetadataAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Source != "local" || report.SourceReason != "built-in local default" || report.Schema != "ok (metadata only; key not verified)" || report.KeyAvailable == nil || !*report.KeyAvailable {
+	if report.Vault != "local" || report.VaultReason != "built-in local default" || report.Schema != "ok (metadata only; key not verified)" || report.KeyAvailable == nil || !*report.KeyAvailable {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 	if report.DirectoryPermissions != "ok" || report.StorePermissions != "ok" {
@@ -251,8 +251,14 @@ func TestDoctorJSONAndExecDryRunCLI(t *testing.T) {
 		t.Fatalf("doctor: exit %d, read error %v", code, err)
 	}
 	var report doctorReport
-	if err := json.Unmarshal(data, &report); err != nil || report.Source != "local" {
+	if err := json.Unmarshal(data, &report); err != nil || report.Vault != "local" {
 		t.Fatalf("invalid doctor JSON: %v", err)
+	}
+	if !strings.Contains(string(data), `"vault":"local"`) || !strings.Contains(string(data), `"vault_reason":`) || !strings.Contains(string(data), `"key_source":`) {
+		t.Fatalf("doctor JSON missing expected keys: %s", data)
+	}
+	if strings.Contains(string(data), `"source":`) || strings.Contains(string(data), `"source_reason":`) {
+		t.Fatalf("doctor JSON still contains legacy source keys: %s", data)
 	}
 	marker := filepath.Join(p.Dir, "cli-spawned")
 	r, w, err = os.Pipe()
@@ -316,7 +322,7 @@ func TestDoctorRemoteSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.Source != "remote" || report.SourceReason != "--vault" || report.Directory != dir ||
+			if report.Vault != "remote" || report.VaultReason != "--vault" || report.Directory != dir ||
 				report.Store != origin || report.StorePermissions != "remote" || report.Schema != "remote account vault" ||
 				report.KeySource != "KEYREF_KEYRING_DIR" || report.KeyAvailable == nil || *report.KeyAvailable != tc.available {
 				t.Fatalf("unexpected report for %s session", tc.name)

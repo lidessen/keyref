@@ -223,7 +223,7 @@ func TestMCPToolListUnpaired(t *testing.T) {
 	srv := mcpSession(t, source.SyncName)
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list","arguments":{}}}`)
 	text := mcpText(t, resp)
-	if !strings.Contains(text, "not paired") || !strings.Contains(text, "exit_code: 1") {
+	if !strings.Contains(text, "not paired") || !strings.Contains(text, `"exit_code":1`) {
 		t.Fatalf("unpaired list result: %q", text)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cache.sqlite")); !os.IsNotExist(err) {
@@ -244,7 +244,7 @@ func TestMCPToolGetUnknownRef(t *testing.T) {
 	defer srv.close()
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get","arguments":{"ref":"nope"}}}`)
 	text := mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 11") {
+	if !strings.Contains(text, `"exit_code":11`) {
 		t.Fatalf("unknown ref must map to exit code 11: %q", text)
 	}
 	// The error must not enumerate other refs (design §12.2).
@@ -258,7 +258,7 @@ func TestMCPToolExecUnpairedMapsExitCode(t *testing.T) {
 	srv := mcpSession(t, source.SyncName)
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["/bin/true"],"env":{"K":"some-ref"}}}}`)
 	text := mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 1") || !strings.Contains(text, "not paired") {
+	if !strings.Contains(text, `"exit_code":1`) || !strings.Contains(text, "not paired") {
 		t.Fatalf("unpaired exec must carry the reason and an exit code: %q", text)
 	}
 }
@@ -269,19 +269,19 @@ func TestMCPToolExecBadArguments(t *testing.T) {
 	// Empty argv.
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"exec","arguments":{"argv":[]}}}`)
 	text := mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 2") {
+	if !strings.Contains(text, `"exit_code":2`) {
 		t.Fatalf("empty argv must map to exit code 2: %q", text)
 	}
 	// Unknown argument field.
 	resp, _ = mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["x"],"bogus":1}}}`)
 	text = mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 2") {
+	if !strings.Contains(text, `"exit_code":2`) {
 		t.Fatalf("unknown field must map to exit code 2: %q", text)
 	}
 	// Unknown tool.
 	resp, _ = mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"write","arguments":{}}}`)
 	text = mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 2") || !strings.Contains(text, "unknown tool") {
+	if !strings.Contains(text, `"exit_code":2`) || !strings.Contains(text, "unknown tool") {
 		t.Fatalf("unknown tool must be an error result: %q", text)
 	}
 }
@@ -313,7 +313,7 @@ func TestMCPExecValidationErrorReachesTheResult(t *testing.T) {
 	if !strings.Contains(text, "--env expects NAME=REF") {
 		t.Fatalf("the reason is missing from the tool result: %q", text)
 	}
-	if !strings.Contains(text, "exit_code: 10") {
+	if !strings.Contains(text, `"exit_code":10`) {
 		t.Fatalf("the policy exit code is missing from the tool result: %q", text)
 	}
 }
@@ -385,10 +385,10 @@ func TestMCPToolsOnLocalSource(t *testing.T) {
 
 	// list: meta only, never the value.
 	text := mcpList(t, srv, 20)
-	if !strings.Contains(text, `"ref": "tok"`) {
+	if !strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("local list missing the entry: %q", text)
 	}
-	if !strings.Contains(text, `"type": "secret"`) {
+	if !strings.Contains(text, `"type":"secret"`) {
 		t.Fatalf("local list must share the synced entry shape: %q", text)
 	}
 	if strings.Contains(text, localSecret) {
@@ -398,7 +398,7 @@ func TestMCPToolsOnLocalSource(t *testing.T) {
 	// get: masked meta, never the value.
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"get","arguments":{"ref":"tok"}}}`)
 	text = mcpResultText(t, resp)
-	if !strings.Contains(text, `"masked":`) || !strings.Contains(text, `"description": "mcp test entry"`) {
+	if !strings.Contains(text, `"masked":`) || !strings.Contains(text, `"description":"mcp test entry"`) {
 		t.Fatalf("local get result: %q", text)
 	}
 	if strings.Contains(text, localSecret) {
@@ -408,7 +408,7 @@ func TestMCPToolsOnLocalSource(t *testing.T) {
 	// Unknown ref: exit 11, no enumeration (design §12.2).
 	resp, _ = mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"get","arguments":{"ref":"nope"}}}`)
 	text = mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 11") {
+	if !strings.Contains(text, `"exit_code":11`) {
 		t.Fatalf("unknown local ref must map to exit code 11: %q", text)
 	}
 
@@ -416,8 +416,9 @@ func TestMCPToolsOnLocalSource(t *testing.T) {
 	// child and never into the result.
 	resp, _ = mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["/usr/bin/true"],"env":{"K":"tok"}}}}`)
 	text = mcpResultText(t, resp)
-	if !strings.Contains(text, "exit_code: 0") {
-		t.Fatalf("local exec result: %q", text)
+	var execOut mcpExecResult
+	if err := json.Unmarshal([]byte(text), &execOut); err != nil || execOut.ExitCode != 0 {
+		t.Fatalf("local exec result: %q (%v)", text, err)
 	}
 	if strings.Contains(text, localSecret) {
 		t.Fatalf("local exec leaked the value: %q", text)
@@ -461,7 +462,7 @@ func TestMCPSourcePinnedForTheSession(t *testing.T) {
 		t.Fatalf("session source = %+v, want alt at %s", srv.spec, altPath)
 	}
 	text := mcpList(t, srv, 30)
-	if !strings.Contains(text, `"ref": "altref"`) {
+	if !strings.Contains(text, `"ref":"altref"`) {
 		t.Fatalf("session must serve alt: %q", text)
 	}
 
@@ -474,10 +475,10 @@ func TestMCPSourcePinnedForTheSession(t *testing.T) {
 		t.Fatalf("remove source: %v", err)
 	}
 	text = mcpList(t, srv, 31)
-	if !strings.Contains(text, `"ref": "altref"`) {
+	if !strings.Contains(text, `"ref":"altref"`) {
 		t.Fatalf("the session moved away from its pinned vault: %q", text)
 	}
-	if strings.Contains(text, `"ref": "tok"`) {
+	if strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("the session switched to the new default: %q", text)
 	}
 
@@ -487,10 +488,10 @@ func TestMCPSourcePinnedForTheSession(t *testing.T) {
 		t.Fatalf("new session source = %s, want local", next.spec.Name)
 	}
 	text = mcpList(t, next, 32)
-	if !strings.Contains(text, `"ref": "tok"`) {
+	if !strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("new session must serve the new default: %q", text)
 	}
-	if strings.Contains(text, `"ref": "altref"`) {
+	if strings.Contains(text, `"ref":"altref"`) {
 		t.Fatalf("new session still serves the removed source: %q", text)
 	}
 }
@@ -517,7 +518,7 @@ func TestMCPLocalSourceHonoursLock(t *testing.T) {
 	} {
 		resp, _ := mcpRoundTrip(t, srv, line)
 		text := mcpText(t, resp)
-		if !strings.Contains(text, "exit_code: 12") {
+		if !strings.Contains(text, `"exit_code":12`) {
 			t.Fatalf("a locked session must report exit code 12: %q", text)
 		}
 	}

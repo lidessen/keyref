@@ -19,12 +19,13 @@ func cmdImportEnv(args []string) int {
 	fs := flag.NewFlagSet("import-env", flag.ContinueOnError)
 	filePath := fs.String("file", "", "input file")
 	sourceName := fs.String("vault", "", "local vault")
+	jsonOut := fs.Bool("json", false, "output compact JSON")
 	var mappingArgs stringList
 	fs.Var(&mappingArgs, "map", "NAME=REF mapping (repeatable)")
 	doc := commandHelp{
-		args:     "--file PATH --map NAME=REF [--map NAME=REF ...] [--vault NAME]",
+		args:     "--file PATH --map NAME=REF [--map NAME=REF ...] [--vault NAME] [--json]",
 		summary:  "Import selected variables from a regular file into a local vault. Keyref validates the entire file before writing and never runs shell code or expansion.",
-		groups:   []flagGroup{{"Input", []string{"file PATH", "map NAME=REF"}}, {"Vault", []string{"vault NAME"}}},
+		groups:   []flagGroup{{"Input", []string{"file PATH", "map NAME=REF"}}, {"Vault", []string{"vault NAME"}}, {"Output", []string{"json"}}},
 		examples: []string{"keyref import-env --file /path/to/input.env --map PROVIDER_KEY=provider-key --vault local"},
 	}
 	if handleHelp(fs, doc, args) {
@@ -67,6 +68,9 @@ func cmdImportEnv(args []string) int {
 	if spec.Kind != source.KindLocal {
 		return importEnvDiagnostic(2, "SOURCE_READ_ONLY", parsed)
 	}
+	if *jsonOut && importEnvJSONConflicts(parsed, spec.Name) {
+		return importEnvDiagnostic(2, "OUTPUT_CONFLICT", parsed)
+	}
 	vault, err := openLocal(p, spec)
 	if errors.Is(err, errLocalLocked) {
 		return importEnvDiagnostic(exitcode.SessionLocked, "SOURCE_LOCKED", parsed)
@@ -83,12 +87,53 @@ func cmdImportEnv(args []string) int {
 	if err != nil {
 		return importEnvDiagnostic(1, "IMPORT_FAILED", parsed)
 	}
+	if *jsonOut {
+		receipt := buildImportEnvReceipt(spec.Name, parsed.entries, results)
+		if err := writeJSON(os.Stdout, receipt); err != nil {
+			return importEnvDiagnostic(1, "OUTPUT_FAILED", parsed)
+		}
+		return 0
+	}
 	for i, entry := range parsed.entries {
 		if _, err := fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", entry.name, entry.ref, results[i]); err != nil {
 			return importEnvDiagnostic(1, "OUTPUT_FAILED", parsed)
 		}
 	}
 	return 0
+}
+
+func buildImportEnvReceipt(target string, entries []importEnvEntry, results []local.ImportStatus) batchReceipt {
+	items := make([]batchItemReceipt, len(entries))
+	summary := map[string]int{
+		string(local.ImportCreated):   0,
+		string(local.ImportReplaced):  0,
+		string(local.ImportUnchanged): 0,
+	}
+	for i, entry := range entries {
+		status := string(results[i])
+		items[i] = batchItemReceipt{Ref: entry.ref, Status: status}
+		summary[status]++
+	}
+	return batchReceipt{
+		Action:  "import-env",
+		Target:  target,
+		Items:   items,
+		Summary: summary,
+	}
+}
+
+func importEnvJSONConflicts(parsed parsedImportEnv, target string) bool {
+	var candidates bytes.Buffer
+	for _, status := range []local.ImportStatus{local.ImportCreated, local.ImportReplaced, local.ImportUnchanged} {
+		results := make([]local.ImportStatus, len(parsed.entries))
+		for i := range results {
+			results[i] = status
+		}
+		if err := writeJSON(&candidates, buildImportEnvReceipt(target, parsed.entries, results)); err != nil {
+			return true
+		}
+	}
+	return importEnvContainsValue(candidates.Bytes(), parsed.values)
 }
 
 // importEnvDiagnostic never formats a file value. A coincidental overlap with

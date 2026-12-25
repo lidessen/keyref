@@ -123,7 +123,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 
 	// list: meta only.
 	text := mcpText(t, m.tool(t, "list", nil))
-	if !strings.Contains(text, `"ref": "tok"`) || !strings.Contains(text, `"type": "secret"`) {
+	if !strings.Contains(text, `"ref":"tok"`) || !strings.Contains(text, `"type":"secret"`) {
 		t.Fatalf("mcp local list: %q", text)
 	}
 	if strings.Contains(text, `"value"`) {
@@ -140,7 +140,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 
 	// Unknown ref: exit 11 inside the result, no enumeration.
 	text = mcpText(t, m.tool(t, "get", map[string]any{"ref": "nope"}))
-	if !strings.Contains(text, "exit_code: 11") {
+	if !strings.Contains(text, `"exit_code":11`) {
 		t.Fatalf("mcp local get on an unknown ref: %q", text)
 	}
 
@@ -150,7 +150,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 		"argv": []any{helperBin, "print-env"},
 		"env":  map[string]any{"K": "tok"},
 	}))
-	if !strings.Contains(text, "K=<redacted:tok>") || !strings.Contains(text, "exit_code: 0") {
+	if !strings.Contains(text, "K=<redacted:tok>") || !strings.Contains(text, `"exit_code":0`) {
 		t.Fatalf("mcp local exec: %q", text)
 	}
 	assertNoLocalLeak(t, "mcp local exec", text)
@@ -159,7 +159,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 		"argv": []any{"/usr/bin/printenv", "K"},
 		"env":  map[string]any{"K": "tok"},
 	}))
-	if !strings.Contains(text, "<redacted:tok>") || !strings.Contains(text, "exit_code: 0") || !strings.Contains(text, "differs from the local credential's expected commands") {
+	if !strings.Contains(text, "<redacted:tok>") || !strings.Contains(text, `"exit_code":0`) || !strings.Contains(text, "differs from the local credential's expected commands") {
 		t.Fatal("MCP exec result did not include the warning and redacted output")
 	}
 	assertNoLocalLeak(t, "mcp local exec with warning", text)
@@ -174,7 +174,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 		t.Fatalf("source default exit %d: %s", run.code, run.stderr)
 	}
 	text = mcpText(t, m.tool(t, "list", nil))
-	if !strings.Contains(text, `"ref": "tok"`) {
+	if !strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("the running session left its pinned vault: %q", text)
 	}
 	// CLI list and get follow the new default. An explicit vault
@@ -195,7 +195,7 @@ func TestMCPservesTheLocalSource(t *testing.T) {
 		t.Fatalf("mcp --vault initialize: %+v", init)
 	}
 	text = mcpText(t, explicit.tool(t, "list", nil))
-	if !strings.Contains(text, `"ref": "tok"`) {
+	if !strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("mcp --vault local: %q", text)
 	}
 
@@ -246,7 +246,7 @@ func TestCLIMCPMetadataJSONParity(t *testing.T) {
 		{"get", map[string]any{"ref": "z-token"}, []string{"z-token"}},
 		{"get", map[string]any{"ref": "a-ssh"}, []string{"a-ssh"}},
 	} {
-		cli := run("", append([]string{tc.tool, "--vault", "work", "--format", "json"}, tc.flags...)...)
+		cli := run("", append([]string{tc.tool, "--vault", "work", "--json"}, tc.flags...)...)
 		mcp := mcpText(t, m.tool(t, tc.tool, tc.args))
 		if !reflect.DeepEqual(decode(cli), decode(mcp)) {
 			t.Fatalf("%s %v: CLI %s, MCP %s", tc.tool, tc.args, cli, mcp)

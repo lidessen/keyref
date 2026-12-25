@@ -488,7 +488,7 @@ func cmdSync(args []string) int {
 
 func cmdList(args []string) int {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
-	format := fs.String("format", "text", "text | json")
+	jsonOut := fs.Bool("json", false, "output compact JSON")
 	sourceName := fs.String("vault", "", "vault to operate on")
 	entryType := fs.String("type", "", "filter by entry type")
 	entryURL := fs.String("url", "", "filter by URL or hostname")
@@ -497,12 +497,12 @@ func cmdList(args []string) int {
 		summary: "List masked metadata across configured vaults. Filter by credential type (secret, login, ssh) or hostname.",
 		groups: []flagGroup{
 			{"Filters", []string{"type TYPE", "url HOST"}},
-			{"Output", []string{"format text|json"}},
+			{"Output", []string{"json"}},
 			{"Vault", []string{"vault NAME"}},
 		},
 		examples: []string{
 			"keyref list --type login --url example.com",
-			"keyref list --type ssh --vault local --format json",
+			"keyref list --type ssh --vault local --json",
 		},
 	}
 	if handleHelp(fs, doc, args) {
@@ -514,9 +514,6 @@ func cmdList(args []string) int {
 	}
 	if len(rest) != 0 {
 		return usageError("list", "unexpected argument %q", rest[0])
-	}
-	if *format != "text" && *format != "json" {
-		return usageError("list", "--format must be text or json")
 	}
 	var filter listFilter
 	fs.Visit(func(f *flag.Flag) {
@@ -534,7 +531,7 @@ func cmdList(args []string) int {
 	if err != nil {
 		return fatalf(1, "%v", err)
 	}
-	return listSources(p, *sourceName, *format, filter)
+	return listSources(p, *sourceName, *jsonOut, filter)
 }
 
 func syncList(p config.Paths, vault string) ([]meta.Entry, int) {
@@ -560,86 +557,20 @@ func syncList(p config.Paths, vault string) ([]meta.Entry, int) {
 	return entries, 0
 }
 
-// printEntries renders the list as JSON or a text table.
-func printEntries(entries []meta.Entry, format string) int {
-	if format == "json" {
-		return printMetadataJSON(encodeEntries(entries))
-	}
-	vaultWidth := 16
-	for _, e := range entries {
-		vaultWidth = max(vaultWidth, len(e.Vault))
-	}
-	showName := false
-	for _, e := range entries {
-		if e.Name != "" && e.Name != e.Ref {
-			showName = true
-			break
-		}
-	}
-	if showName {
-		fmt.Printf("%-24s %-28s %-10s %-*s %s\n", "REF", "NAME", "TYPE", vaultWidth, "VAULT", "MASKED")
-	} else {
-		fmt.Printf("%-24s %-10s %-*s %s\n", "REF", "TYPE", vaultWidth, "VAULT", "MASKED")
-	}
-	for _, e := range entries {
-		if showName {
-			name := e.Name
-			if name == "" || name == e.Ref {
-				name = "—"
-			}
-			fmt.Printf("%-24s %-28s %-10s %-*s %s\n", e.Ref, truncate(name, 28), e.Type, vaultWidth, e.Vault, e.Masked)
-		} else {
-			fmt.Printf("%-24s %-10s %-*s %s\n", e.Ref, e.Type, vaultWidth, e.Vault, e.Masked)
-		}
-	}
-	return 0
-}
-
-// printEntry renders one get result as JSON or text.
-func printEntry(e *meta.Entry, format string) int {
-	if format == "json" {
-		return printMetadataJSON(encodeEntry(e))
-	}
-	fmt.Printf("ref: %s\nvault: %s\nname: %s\ndescription: %s\ntype: %s\nmasked: %s\nsensitivity: %s\ninjectable: %v\n",
-		e.Ref, e.Vault, e.Name, e.Description, e.Type, e.Masked, e.Sensitivity, e.Injectable)
-	if e.Username != "" {
-		fmt.Printf("username: %s\n", e.Username)
-	}
-	if e.URL != "" {
-		fmt.Printf("url: %s\n", e.URL)
-	}
-	if e.SSHAuth != "" {
-		fmt.Printf("ssh auth: %s\n", e.SSHAuth)
-	}
-	if e.Host != "" {
-		fmt.Printf("host: %s\n", e.Host)
-	}
-	if e.Port > 0 {
-		fmt.Printf("port: %d\n", e.Port)
-	}
-	if e.Fingerprint != "" {
-		fmt.Printf("fingerprint: %s\n", e.Fingerprint)
-	}
-	if len(e.ExpectedCommands) > 0 {
-		fmt.Printf("expected commands: %q\n", e.ExpectedCommands)
-	}
-	return 0
-}
-
 func cmdGet(args []string) int {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
-	format := fs.String("format", "text", "masked metadata as text or json")
-	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local and remote; incompatible with --format json)")
+	jsonOut := fs.Bool("json", false, "output masked metadata as compact JSON")
+	reveal := fs.Bool("reveal", false, "write raw bytes after terminal confirmation (local and remote; incompatible with --json)")
 	sourceName := fs.String("vault", "", "vault to operate on")
 	doc := commandHelp{
 		args:    "<ref> [flags]",
 		summary: "Show an item’s masked metadata. Use its ref with keyref exec to inject credentials.",
 		groups: []flagGroup{
-			{"Output", []string{"format text|json", "reveal"}},
+			{"Output", []string{"json", "reveal"}},
 			{"Vault", []string{"vault NAME"}},
 		},
 		examples: []string{
-			"keyref get acme --format json",
+			"keyref get acme --json",
 			"keyref get prod --vault local",
 		},
 	}
@@ -656,11 +587,8 @@ func cmdGet(args []string) int {
 	if len(rest) > 1 {
 		return usageError("get", "unexpected argument %q", rest[1])
 	}
-	if *format != "text" && *format != "json" {
-		return usageError("get", "--format must be text or json")
-	}
-	if *reveal && *format == "json" {
-		return usageError("get", "--reveal writes raw bytes and cannot be combined with --format json")
+	if *reveal && *jsonOut {
+		return usageError("get", "--reveal writes raw bytes and cannot be combined with --json")
 	}
 	ref := rest[0]
 	p, err := config.Locate()
@@ -675,10 +603,10 @@ func cmdGet(args []string) int {
 		return fatalf(2, "%v", err)
 	}
 	if spec.Kind == source.KindLocal {
-		return runLocalGet(p, spec, ref, *format, *reveal)
+		return runLocalGet(p, spec, ref, *jsonOut, *reveal)
 	}
 	if spec.Kind == source.KindRemote {
-		return runRemoteGet(p, ref, *format, *reveal)
+		return runRemoteGet(p, ref, *jsonOut, *reveal)
 	}
 	if *reveal {
 		return usageError("get", "--reveal is not available on the paired vault: the CLI never prints a synced secret")
@@ -707,7 +635,7 @@ func cmdGet(args []string) int {
 		}
 		return unwrapOrGeneric(os.Stderr, err)
 	}
-	return printEntry(e, *format)
+	return printEntry(e, *jsonOut)
 }
 
 // unwrapOrGeneric maps an unwrap failure to its exit code, writing the
@@ -719,28 +647,23 @@ func unwrapOrGeneric(w io.Writer, err error) int {
 	return fatalfTo(w, 1, "%v", err)
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n-1] + "…"
-}
-
 // ---- status ----
 
 func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	vault := fs.String("vault", "", "vault to inspect")
 	all := fs.Bool("all", false, "report every configured source")
+	jsonOut := fs.Bool("json", false, "output compact JSON")
 	doc := commandHelp{
-		args:    "[--vault NAME | --all]",
+		args:    "[--vault NAME | --all] [--json]",
 		summary: "Report vault and session status.",
 		groups: []flagGroup{
 			{"Vault", []string{"vault NAME", "all"}},
+			{"Output", []string{"json"}},
 		},
 		examples: []string{
 			"keyref status --vault local",
-			"keyref status --all",
+			"keyref status --all --json",
 		},
 	}
 	if handleHelp(fs, doc, args) {
@@ -780,6 +703,17 @@ func cmdStatus(args []string) int {
 		}
 		specs = []source.Spec{spec}
 	}
+	if *jsonOut {
+		statuses := make([]vaultStatus, 0, len(specs))
+		for _, spec := range specs {
+			st, code := collectStatus(p, spec)
+			if code != 0 {
+				return code
+			}
+			statuses = append(statuses, st)
+		}
+		return printJSON(statuses)
+	}
 	code := 0
 	for i, spec := range specs {
 		if i > 0 {
@@ -792,11 +726,22 @@ func cmdStatus(args []string) int {
 	return code
 }
 
+func collectStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
+	switch spec.Kind {
+	case source.KindLocal:
+		return collectLocalStatus(p, spec)
+	case source.KindRemote:
+		return collectRemoteStatus(p)
+	default:
+		return collectSyncStatus(p, spec)
+	}
+}
+
 // statusSource reports one source (design v0.10 §17.8). Status is
 // read-only: it never creates a file it does not find — in particular no
 // cache.sqlite on a local-only installation.
 func statusSource(p config.Paths, spec source.Spec) int {
-	fmt.Printf("source: %s (%s)\n", spec.Name, spec.Kind)
+	fmt.Printf("source: %s\n", formatStatusName(spec.Name, string(spec.Kind)))
 	switch spec.Kind {
 	case source.KindLocal:
 		return statusLocal(p, spec)
@@ -807,10 +752,14 @@ func statusSource(p config.Paths, spec source.Spec) int {
 	}
 }
 
-// statusLocal reports the vault file, where the master key comes from,
-// and the lock flag. A missing key is a state to report, not a command
-// failure.
-func statusLocal(p config.Paths, spec source.Spec) int {
+func collectLocalStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
+	isLocked := locked(p)
+	st := vaultStatus{
+		Vault:  spec.Name,
+		Kind:   string(spec.Kind),
+		Path:   spec.Path,
+		Locked: &isLocked,
+	}
 	ks, ksErr := secretStoreReadOnlyOrError()
 	var envErr error
 	if _, present := os.LookupEnv(localvault.EnvMaster); present && ksErr == nil {
@@ -818,75 +767,137 @@ func statusLocal(p config.Paths, spec source.Spec) int {
 	}
 	switch _, err := os.Stat(spec.Path); {
 	case errors.Is(err, os.ErrNotExist):
-		fmt.Printf("vault: %s (not created yet; run keyref init --vault %s)\n", spec.Path, spec.Name)
+		exists := false
+		st.Exists = &exists
 		if envErr != nil {
-			fmt.Printf("key: invalid (%v)\n", envErr)
+			st.Key = "invalid"
+			st.KeyError = envErr.Error()
 		} else {
-			fmt.Println("key: none")
+			st.Key = "none"
 		}
 	case err != nil:
-		return fatalf(1, "%v", err)
+		return st, fatalf(1, "%v", err)
 	default:
-		fmt.Printf("vault: %s (exists)\n", spec.Path)
+		exists := true
+		st.Exists = &exists
 		if ksErr != nil {
-			fmt.Printf("key: unavailable (%v)\n", ksErr)
+			st.Key = "unavailable"
+			st.KeyError = ksErr.Error()
 			break
 		}
 		src, err := localvault.KeySource(ks, spec.Path, os.LookupEnv)
 		switch {
 		case err == nil:
-			fmt.Printf("key: %s\n", src)
+			st.Key = src
 		case errors.Is(err, localvault.ErrInvalidEnvKey):
-			fmt.Printf("key: invalid (%v)\n", err)
+			st.Key = "invalid"
+			st.KeyError = err.Error()
 		case errors.Is(err, localvault.ErrKey):
-			fmt.Printf("key: missing (no keyring entry for this vault; set %s)\n", localvault.EnvMaster)
+			st.Key = "missing"
+			st.KeyError = fmt.Sprintf("no keyring entry for this vault; set %s", localvault.EnvMaster)
 		default:
-			fmt.Printf("key: unavailable (%v)\n", err)
+			st.Key = "unavailable"
+			st.KeyError = err.Error()
 		}
 	}
-	fmt.Printf("locked: %s\n", yesNo(locked(p)))
+	return st, 0
+}
+
+// statusLocal reports the vault file, where the master key comes from,
+// and the lock flag. A missing key is a state to report, not a command
+// failure.
+func statusLocal(p config.Paths, spec source.Spec) int {
+	st, code := collectLocalStatus(p, spec)
+	if code != 0 {
+		return code
+	}
+	if st.Exists != nil && !*st.Exists {
+		fmt.Printf("vault: %s (not created yet; run keyref init --vault %s)\n", st.Path, st.Vault)
+	} else {
+		fmt.Printf("vault: %s (exists)\n", st.Path)
+	}
+	if st.KeyError != "" {
+		fmt.Printf("key: %s (%s)\n", st.Key, st.KeyError)
+	} else {
+		fmt.Printf("key: %s\n", st.Key)
+	}
+	fmt.Printf("locked: %s\n", yesNo(st.Locked != nil && *st.Locked))
 	return 0
+}
+
+func collectSyncStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
+	isLocked := locked(p)
+	paired := false
+	res := vaultStatus{
+		Vault:   spec.Name,
+		Kind:    string(source.KindSync),
+		Origin:  config.Origin(p),
+		Paired:  &paired,
+		Session: lockWord(isLocked),
+		Locked:  &isLocked,
+	}
+	st, err := existingStoreReadOnly(p)
+	if errors.Is(err, errNotPaired) {
+		return res, 0
+	}
+	if err != nil {
+		return res, fatalf(1, "%v", err)
+	}
+	defer st.Close()
+	if vault, ok, _ := st.GetKV(session.KVVaultID); ok && len(vault) > 0 {
+		paired = true
+		res.VaultID = string(vault)
+	}
+	if last, ok, _ := st.GetKV(pair.KVLastSync); ok {
+		if ms, err := strconv.ParseInt(string(last), 10, 64); err == nil {
+			res.LastSync = time.UnixMilli(ms).Format(time.RFC3339)
+		}
+	}
+	grants, err := st.Grants()
+	if err != nil {
+		return res, fatalf(1, "%v", err)
+	}
+	for _, g := range grants {
+		if g.Kind != "use" {
+			continue
+		}
+		gs := grantStatus{ItemID: g.ItemID, Kind: g.Kind}
+		if g.ExpiresAt > 0 {
+			gs.ExpiresAt = time.UnixMilli(g.ExpiresAt).Format(time.RFC3339)
+		}
+		res.Grants = append(res.Grants, gs)
+	}
+	return res, 0
 }
 
 // statusSync reports the server, pairing, session and grant expiry of
 // the paired vault. Without a cache it reports "not paired" instead of
 // creating one.
 func statusSync(p config.Paths) int {
-	fmt.Printf("server: %s\n", config.Origin(p))
-	st, err := existingStoreReadOnly(p)
-	if errors.Is(err, errNotPaired) {
-		fmt.Println("pairing: not paired")
-		fmt.Printf("session: %s\n", lockWord(locked(p)))
-		return 0
+	res, code := collectSyncStatus(p, source.Spec{Name: source.SyncName, Kind: source.KindSync})
+	if code != 0 {
+		return code
 	}
-	if err != nil {
-		return fatalf(1, "%v", err)
-	}
-	defer st.Close()
-	if vault, ok, _ := st.GetKV(session.KVVaultID); ok && len(vault) > 0 {
-		fmt.Printf("pairing: vault %s\n", string(vault))
+	fmt.Printf("server: %s\n", res.Origin)
+	if res.Paired != nil && *res.Paired {
+		fmt.Printf("pairing: vault %s\n", res.VaultID)
 	} else {
 		fmt.Println("pairing: not paired")
 	}
-	if last, ok, _ := st.GetKV(pair.KVLastSync); ok {
-		if ms, err := strconv.ParseInt(string(last), 10, 64); err == nil {
-			fmt.Printf("last sync: %s\n", time.UnixMilli(ms).Format(time.RFC3339))
-		}
+	if res.LastSync != "" {
+		fmt.Printf("last sync: %s\n", res.LastSync)
 	}
-	fmt.Printf("session: %s\n", lockWord(locked(p)))
-	grants, err := st.Grants()
-	if err != nil {
-		return fatalf(1, "%v", err)
-	}
-	for _, g := range grants {
-		if g.Kind != "use" {
-			continue
-		}
-		if g.ExpiresAt == 0 {
+	fmt.Printf("session: %s\n", res.Session)
+	for _, g := range res.Grants {
+		if g.ExpiresAt == "" {
 			fmt.Printf("grant: item %s use (no expiry)\n", shortID(g.ItemID))
 			continue
 		}
-		remaining := time.Until(time.UnixMilli(g.ExpiresAt))
+		exp, err := time.Parse(time.RFC3339, g.ExpiresAt)
+		if err != nil {
+			continue
+		}
+		remaining := time.Until(exp)
 		fmt.Printf("grant: item %s use expires in %s\n", shortID(g.ItemID), remaining.Round(time.Second))
 		// Expiry warnings on stderr within 7 days (design.md §8.4).
 		if remaining <= 0 {
@@ -923,7 +934,13 @@ func shortID(id string) string {
 
 func cmdLock(args []string) int {
 	fs := flag.NewFlagSet("lock", flag.ContinueOnError)
-	if handleHelp(fs, commandHelp{summary: "Block credential unwrapping until Keyref is unlocked.", examples: []string{"keyref lock"}}, args) {
+	jsonOut := fs.Bool("json", false, "output compact JSON")
+	if handleHelp(fs, commandHelp{
+		args:     "[--json]",
+		summary:  "Block credential unwrapping until Keyref is unlocked.",
+		groups:   []flagGroup{{"Output", []string{"json"}}},
+		examples: []string{"keyref lock", "keyref lock --json"},
+	}, args) {
 		return 0
 	}
 	rest, err := parseArgs(fs, args)
@@ -939,13 +956,18 @@ func cmdLock(args []string) int {
 	if err := atomicfile.Write(mustPaths().LockFile, []byte("1\n")); err != nil {
 		return fatalf(1, "%v", err)
 	}
-	fmt.Fprintln(os.Stderr, "locked: item keys will not be unwrapped until keyref unlock")
-	return 0
+	return printReceipt(*jsonOut, writeReceipt{Action: "lock"}, "Locked")
 }
 
 func cmdUnlock(args []string) int {
 	fs := flag.NewFlagSet("unlock", flag.ContinueOnError)
-	if handleHelp(fs, commandHelp{summary: "Restore credential unwrapping.", examples: []string{"keyref unlock"}}, args) {
+	jsonOut := fs.Bool("json", false, "output compact JSON")
+	if handleHelp(fs, commandHelp{
+		args:     "[--json]",
+		summary:  "Restore credential unwrapping.",
+		groups:   []flagGroup{{"Output", []string{"json"}}},
+		examples: []string{"keyref unlock", "keyref unlock --json"},
+	}, args) {
 		return 0
 	}
 	rest, err := parseArgs(fs, args)
@@ -958,8 +980,7 @@ func cmdUnlock(args []string) int {
 	if err := os.Remove(mustPaths().LockFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fatalf(1, "%v", err)
 	}
-	fmt.Fprintln(os.Stderr, "unlocked")
-	return 0
+	return printReceipt(*jsonOut, writeReceipt{Action: "unlock"}, "Unlocked")
 }
 
 // ---- exec ----

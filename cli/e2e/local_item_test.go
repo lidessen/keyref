@@ -155,8 +155,8 @@ func TestLocalItemExecFlow(t *testing.T) {
 	}
 	assertNoLeak(t, "list local", list.stdout, list.stderr)
 	get := runCLI(t, "get", refLocal)
-	if get.code != 0 || !strings.Contains(get.stdout, "masked: "+maskedLocal) ||
-		!strings.Contains(get.stdout, "sensitivity: approval") {
+	if get.code != 0 || !strings.Contains(get.stdout, "Masked:       "+maskedLocal) ||
+		!strings.Contains(get.stdout, "Sensitivity:  approval") {
 		t.Fatalf("get local item: %d\n%s", get.code, get.stdout)
 	}
 	assertNoLeak(t, "get local", get.stdout, get.stderr)
@@ -292,7 +292,7 @@ func TestLocalItemMCPExec(t *testing.T) {
 	})
 	done.Wait()
 	text := mcpText(t, ex)
-	if !strings.Contains(text, "K=<redacted:"+refLocal+">") || !strings.Contains(text, "exit_code: 0") {
+	if !strings.Contains(text, "K=<redacted:"+refLocal+">") || !strings.Contains(text, `"exit_code":0`) {
 		t.Fatalf("mcp local exec result wrong: %q", text)
 	}
 	assertNoLeak(t, "mcp local exec", text)

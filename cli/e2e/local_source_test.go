@@ -128,21 +128,21 @@ func TestLocalSourceLifecycle(t *testing.T) {
 	if strings.Contains(get.stdout, localSecret) {
 		t.Fatalf("get leaked the secret: %q", get.stdout)
 	}
-	if !strings.Contains(get.stdout, "masked:") || !strings.Contains(get.stdout, "my-ref") {
+	if !strings.Contains(get.stdout, "Masked:") || !strings.Contains(get.stdout, "my-ref") {
 		t.Fatalf("get output:\n%s", get.stdout)
 	}
 
 	// The JSON view carries the mask and the size, not the value.
-	getJSON := localRun(t, env, "", "get", "my-ref", "--format", "json")
+	getJSON := localRun(t, env, "", "get", "my-ref", "--json")
 	if getJSON.code != 0 {
-		t.Fatalf("get --format json exit %d: %s", getJSON.code, getJSON.stderr)
+		t.Fatalf("get --json exit %d: %s", getJSON.code, getJSON.stderr)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(getJSON.stdout), &doc); err != nil {
-		t.Fatalf("get --format json is not JSON: %v (%q)", err, getJSON.stdout)
+		t.Fatalf("get --json is not JSON: %v (%q)", err, getJSON.stdout)
 	}
 	if doc["ref"] != "my-ref" || doc["masked"] == "" {
-		t.Fatalf("get --format json = %v", doc)
+		t.Fatalf("get --json = %v", doc)
 	}
 	if _, ok := doc["value"]; ok {
 		t.Fatalf("the JSON view carries a value field: %v", doc)
@@ -157,10 +157,10 @@ func TestLocalSourceLifecycle(t *testing.T) {
 		t.Fatalf("get --reveal = %q, want %q", reveal.stdout, localSecret)
 	}
 
-	// --reveal and --format json are mutually exclusive.
-	both := localRun(t, env, "", "get", "my-ref", "--reveal", "--format", "json")
+	// --reveal and --json are mutually exclusive.
+	both := localRun(t, env, "", "get", "my-ref", "--reveal", "--json")
 	if both.code != 2 {
-		t.Fatalf("get --reveal --format json exit %d, want 2", both.code)
+		t.Fatalf("get --reveal --json exit %d, want 2", both.code)
 	}
 
 	// exec injects the value into the child and redacts it back out.
@@ -221,9 +221,9 @@ func TestLocalSourceListShowsMetaWithoutSecret(t *testing.T) {
 	}
 	assertNoLocalLeak(t, "local list", list.stdout, list.stderr)
 
-	jsonList := localRun(t, env, "", "list", "--format", "json")
+	jsonList := localRun(t, env, "", "list", "--json")
 	if jsonList.code != 0 {
-		t.Fatalf("list --format json exit %d: %s", jsonList.code, jsonList.stderr)
+		t.Fatalf("list --json exit %d: %s", jsonList.code, jsonList.stderr)
 	}
 	var entries []map[string]any
 	if err := json.Unmarshal([]byte(jsonList.stdout), &entries); err != nil {
@@ -250,8 +250,8 @@ func TestLocalSourceListShowsMetaWithoutSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"get", "my-ref"}, {"get", "my-ref", "--format", "json"},
-		{"list"}, {"list", "--format", "json"},
+		{"get", "my-ref"}, {"get", "my-ref", "--json"},
+		{"list"}, {"list", "--json"},
 	} {
 		r := localRun(t, env, "", args...)
 		if r.code != 0 || !strings.Contains(r.stdout, "my-ref") {
@@ -320,10 +320,10 @@ func TestLocalExecWarnsWithoutBlockingOnCommandLists(t *testing.T) {
 		t.Fatalf("set item with a command list exit %d: %s", run.code, run.stderr)
 	}
 	get := localRun(t, env, "", "get", "legacy-ref")
-	if get.code != 0 || !strings.Contains(get.stdout, `expected commands: ["neowind"]`) {
-		t.Fatal("get did not display the expected commands")
+	if get.code != 0 || !strings.Contains(get.stdout, "Expected commands:  neowind") {
+		t.Fatalf("get did not display the expected commands: %q", get.stdout)
 	}
-	list := localRun(t, env, "", "list", "--format", "json")
+	list := localRun(t, env, "", "list", "--json")
 	if list.code != 0 || !strings.Contains(list.stdout, `"expected_commands"`) {
 		t.Fatal("JSON list did not expose the expected commands")
 	}
@@ -433,7 +433,7 @@ func TestLocalSourceSelection(t *testing.T) {
 	if byFlag.code != 0 || byFlag.stdout != localSecret {
 		t.Fatalf("get --vault work = %q (exit %d): %s", byFlag.stdout, byFlag.code, byFlag.stderr)
 	}
-	metadata := localRun(t, env, "", "get", "my-ref", "--vault", "work", "--format", "json")
+	metadata := localRun(t, env, "", "get", "my-ref", "--vault", "work", "--json")
 	var entry map[string]any
 	if err := json.Unmarshal([]byte(metadata.stdout), &entry); metadata.code != 0 || err != nil || entry["vault"] != "work" || entry["type"] != "secret" {
 		t.Fatalf("custom vault metadata: exit %d, output %s, error %v", metadata.code, metadata.stdout, err)

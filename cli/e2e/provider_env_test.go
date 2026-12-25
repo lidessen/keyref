@@ -70,7 +70,7 @@ func providerContractCase(t *testing.T, envName, scenario string, wantCode int) 
 		t.Fatalf("fixture set exit %d", stored.code)
 	}
 	assertProviderValueAbsent(t, value, stored.stdout, stored.stderr)
-	for _, args := range [][]string{{"get", ref, "--vault", "local"}, {"list", "--vault", "local", "--format", "json"}} {
+	for _, args := range [][]string{{"get", ref, "--vault", "local"}, {"list", "--vault", "local", "--json"}} {
 		r := localRun(t, env, "", args...)
 		if r.code != 0 {
 			t.Fatalf("metadata read exit %d", r.code)

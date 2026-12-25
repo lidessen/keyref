@@ -17,7 +17,7 @@ func TestStructuredHelp(t *testing.T) {
 		{"exec --help", "REF.username"},
 		{"ssh --help", "keyref ssh prod -- ls --help"},
 		{"list --help", "--type"},
-		{"get --help", "--format"},
+		{"get --help", "--json"},
 		{"import-env --help", "--map"},
 		{"doctor --help", "--json"},
 		{"mcp --help", "--vault"},
@@ -103,8 +103,8 @@ func TestSetCredentialTips(t *testing.T) {
 			if strings.Contains(out, value) || strings.Contains(stderr, value) {
 				t.Fatal("set output contains plaintext")
 			}
-			if out != "created \""+tc.ref+"\"\n" || stderr != tc.tip {
-				t.Errorf("set output = (%q, %q), want created receipt and stderr %q", out, stderr, tc.tip)
+			if out != "Set local/"+tc.ref+"\n" || stderr != tc.tip {
+				t.Errorf("set output = (%q, %q), want Set receipt and stderr %q", out, stderr, tc.tip)
 			}
 		})
 	}

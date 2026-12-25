@@ -78,7 +78,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	}
 	list := func(args ...string) []struct{ Ref, Vault, Description string } {
 		t.Helper()
-		raw := run("", append([]string{"list", "--format", "json"}, args...)...)
+		raw := run("", append([]string{"list", "--json"}, args...)...)
 		var entries []struct{ Ref, Vault, Description string }
 		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 			t.Fatal(err)
@@ -117,7 +117,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	}
 
 	text := run("", "get", "same-ref", "--vault", "remote")
-	if !strings.Contains(text, "description: updated") || !strings.Contains(text, "masked: ") {
+	if !strings.Contains(text, "Description:  updated") || !strings.Contains(text, "Masked:") {
 		t.Fatalf("unexpected remote text metadata: %q", text)
 	}
 	run("", "source", "default", "remote")
@@ -125,7 +125,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 		Ref, Vault, Description, Masked, Type string
 		Injectable                            bool
 	}
-	data := run("", "get", "same-ref", "--format", "json")
+	data := run("", "get", "same-ref", "--json")
 	if err := json.Unmarshal([]byte(data), &entry); err != nil || entry.Ref != "same-ref" ||
 		entry.Vault != "remote" || entry.Type != "secret" || entry.Description != "updated" || entry.Masked == "" || !entry.Injectable {
 		t.Fatalf("unexpected remote JSON metadata: %+v (%v)", entry, err)
@@ -173,7 +173,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 			}
 		}
 	})
-	if got := run("", "delete", "same-ref", "--vault", "remote"); got != "deleted \"same-ref\" from source \"remote\"\n" {
+	if got := run("", "delete", "same-ref", "--vault", "remote"); got != "Deleted remote/same-ref\n" {
 		t.Fatalf("unexpected delete output: %q", got)
 	}
 	if result := localRun(t, env, "", "get", "same-ref"); result.code != exitcode.UnknownRef {

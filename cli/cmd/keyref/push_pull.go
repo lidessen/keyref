@@ -31,6 +31,7 @@ func cmdTransfer(command string, args []string) int {
 	name := fs.String(sourceFlag, "local", "name of the local vault")
 	overwrite := fs.Bool("overwrite", false, "replace existing destination entries")
 	dryRun := fs.Bool("dry-run", false, "show the plan using metadata only")
+	jsonOut := fs.Bool("json", false, "output compact JSON")
 	helpSummary := "Copy entries from the signed-in remote vault to a local vault."
 	if push {
 		helpSummary = "Copy entries from a local vault to the signed-in remote vault."
@@ -38,7 +39,7 @@ func cmdTransfer(command string, args []string) int {
 	doc := commandHelp{
 		args:    "[flags] (--all | REF...)",
 		summary: helpSummary,
-		groups:  []flagGroup{{"Transfer", []string{"all", sourceFlag + " NAME", "overwrite", "dry-run"}}},
+		groups:  []flagGroup{{"Transfer", []string{"all", sourceFlag + " NAME", "overwrite", "dry-run"}}, {"Output", []string{"json"}}},
 		examples: []string{
 			"keyref " + command + " --" + sourceFlag + " local --dry-run github-token",
 			"keyref " + command + " --" + sourceFlag + " local --all",
@@ -169,11 +170,12 @@ func cmdTransfer(command string, args []string) int {
 			}
 		}
 	}
+	fromName, toName := "remote", spec.Name
+	if push {
+		fromName, toName = spec.Name, "remote"
+	}
 	summary := fmt.Sprintf("create %d, overwrite %d, skip %d", creates, overwrites, skips)
 	for _, item := range plan {
-		if *dryRun {
-			fmt.Printf("%s %s\n", item.verb, item.ref)
-		}
 		if push && item.verb != "skip" {
 			entry := localByRef[item.ref]
 			if entry.Type == "login" || entry.Type == "ssh" || entry.Policy.AllowArgv ||
@@ -182,7 +184,44 @@ func cmdTransfer(command string, args []string) int {
 			}
 		}
 	}
-	if *dryRun || creates+overwrites == 0 {
+	if *dryRun {
+		dry := true
+		items := make([]batchItemReceipt, len(plan))
+		for i, item := range plan {
+			items[i] = batchItemReceipt{Ref: item.ref, Status: item.verb}
+		}
+		if *jsonOut {
+			return printJSON(batchReceipt{
+				Action:  command,
+				From:    fromName,
+				To:      toName,
+				DryRun:  &dry,
+				Items:   items,
+				Summary: map[string]int{"create": creates, "overwrite": overwrites, "skip": skips},
+			})
+		}
+		for _, item := range plan {
+			fmt.Printf("%s %s\n", item.verb, item.ref)
+		}
+		fmt.Println(summary)
+		return 0
+	}
+	if creates+overwrites == 0 {
+		dry := false
+		items := make([]batchItemReceipt, len(plan))
+		for i, item := range plan {
+			items[i] = batchItemReceipt{Ref: item.ref, Status: "skipped"}
+		}
+		if *jsonOut {
+			return printJSON(batchReceipt{
+				Action:  command,
+				From:    fromName,
+				To:      toName,
+				DryRun:  &dry,
+				Items:   items,
+				Summary: map[string]int{"created": 0, "overwritten": 0, "skipped": skips, "failed": 0},
+			})
+		}
 		fmt.Println(summary)
 		return 0
 	}
@@ -195,19 +234,70 @@ func cmdTransfer(command string, args []string) int {
 		return fatalf(exitcode.PolicyRejection, "%v", err)
 	}
 
+	items := make([]batchItemReceipt, 0, len(plan))
+	var doneCreated, doneOverwritten, doneSkipped, failed, firstCode int
+	var firstMsg string
 	for _, item := range plan {
 		if item.verb == "skip" {
+			items = append(items, batchItemReceipt{Ref: item.ref, Status: "skipped"})
+			doneSkipped++
 			continue
 		}
 		var code int
+		var msg string
 		if push {
-			code = pushEntry(ctx, c, vault, localByRef[item.ref])
+			code, msg = pushEntryErr(ctx, c, localByRef[item.ref], vault)
 		} else {
-			code = pullEntry(ctx, c, vault, item.ref)
+			code, msg = pullEntryErr(ctx, c, vault, item.ref)
 		}
 		if code != 0 {
-			return code
+			failed++
+			if firstCode == 0 {
+				firstCode = code
+				firstMsg = msg
+			}
+			items = append(items, batchItemReceipt{Ref: item.ref, Status: "failed", Error: msg})
+			continue
 		}
+		status := "created"
+		if item.verb == "overwrite" {
+			status = "overwritten"
+			doneOverwritten++
+		} else {
+			doneCreated++
+		}
+		items = append(items, batchItemReceipt{Ref: item.ref, Status: status})
+	}
+	if len(plan) == 1 && failed == 1 {
+		return fatalf(firstCode, "%s", firstMsg)
+	}
+	if *jsonOut {
+		dry := false
+		if err := writeJSON(os.Stdout, batchReceipt{
+			Action:  command,
+			From:    fromName,
+			To:      toName,
+			DryRun:  &dry,
+			Items:   items,
+			Summary: map[string]int{"created": doneCreated, "overwritten": doneOverwritten, "skipped": doneSkipped, "failed": failed},
+		}); err != nil {
+			return fatalf(1, "%v", err)
+		}
+		if failed > 0 {
+			return fatalf(firstCode, "%s completed with %d failure(s)", command, failed)
+		}
+		return 0
+	}
+	if failed > 0 {
+		for _, item := range items {
+			if item.Error != "" {
+				fmt.Printf("failed %s: %s\n", item.Ref, item.Error)
+			} else {
+				fmt.Printf("%s %s\n", item.Status, item.Ref)
+			}
+		}
+		fmt.Printf("create %d, overwrite %d, skip %d, failed %d\n", doneCreated, doneOverwritten, doneSkipped, failed)
+		return fatalf(firstCode, "%s completed with %d failure(s)", command, failed)
 	}
 	fmt.Println(summary)
 	return 0
@@ -230,74 +320,103 @@ func confirmTransfer(prompt string) error {
 }
 
 func pushEntry(ctx context.Context, c *remoteClient, vault *local.Store, entry local.Meta) int {
+	code, msg := pushEntryErr(ctx, c, entry, vault)
+	if code != 0 {
+		return fatalf(code, "%s", msg)
+	}
+	return 0
+}
+
+func pushEntryErr(ctx context.Context, c *remoteClient, entry local.Meta, vault *local.Store) (int, string) {
 	var value []byte
 	if err := vault.Use(ctx, entry.Ref, func(raw []byte) error {
 		value = bytes.Clone(raw)
 		return nil
 	}); err != nil {
 		if errors.Is(err, local.ErrNotFound) {
-			return fatalf(exitcode.UnknownRef, "local ref %q no longer exists", entry.Ref)
+			return exitcode.UnknownRef, fmt.Sprintf("local ref %q no longer exists", entry.Ref)
 		}
-		return fatalf(1, "read local ref %q: %v", entry.Ref, err)
+		return 1, fmt.Sprintf("read local ref %q: %v", entry.Ref, err)
 	}
 	defer clear(value)
 	if len(value) > remote.MaxSecret {
-		return usageError("push", "ref %q exceeds the remote secret limit of %d bytes", entry.Ref, remote.MaxSecret)
+		return 2, fmt.Sprintf("ref %q exceeds the remote secret limit of %d bytes", entry.Ref, remote.MaxSecret)
 	}
 	rawMeta, err := json.Marshal(remote.Metadata{
 		Ref: entry.Ref, Mask: local.Mask(value), Size: len(value), Description: entry.Description,
 	})
 	defer clear(rawMeta)
 	if err != nil || len(rawMeta) > remote.MaxMetadata {
-		return usageError("push", "ref %q exceeds the remote metadata limit of %d bytes", entry.Ref, remote.MaxMetadata)
+		return 2, fmt.Sprintf("ref %q exceeds the remote metadata limit of %d bytes", entry.Ref, remote.MaxMetadata)
 	}
 	id := remote.ItemID(c.session.VaultKey, entry.Ref)
 	key := remote.CipherKey(c.session.VaultKey)
 	defer clear(key)
 	meta, err := crypto.SealBlob(key, remote.ItemAAD(id, "meta"), rawMeta)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	sealed, err := crypto.SealBlob(key, remote.ItemAAD(id, "value"), value)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	if err := c.request(ctx, http.MethodPut, "items/"+id, remote.Item{ID: id, Metadata: meta, Value: sealed}, nil); err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	item, err := c.item(ctx, entry.Ref, true)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	m, err := c.metadata(item)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	if m.Ref != entry.Ref || m.Size != len(value) {
-		return fatalf(1, "remote metadata verification failed for ref %q", entry.Ref)
+		return 1, fmt.Sprintf("remote metadata verification failed for ref %q", entry.Ref)
+	}
+	return 0, ""
+}
+
+func pullEntry(ctx context.Context, c *remoteClient, vault *local.Store, ref string) int {
+	code, msg := pullEntryErr(ctx, c, vault, ref)
+	if code != 0 {
+		return fatalf(code, "%s", msg)
 	}
 	return 0
 }
 
-func pullEntry(ctx context.Context, c *remoteClient, vault *local.Store, ref string) int {
+func pullEntryErr(ctx context.Context, c *remoteClient, vault *local.Store, ref string) (int, string) {
 	item, err := c.item(ctx, ref, false)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	m, err := c.metadata(item)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	raw, err := c.openValue(item)
 	defer clear(raw)
 	if err != nil {
-		return remoteFail(err)
+		return remoteFailCodeMsg(err)
 	}
 	if len(raw) != m.Size {
-		return fatalf(1, "remote value size did not match metadata for ref %q", ref)
+		return 1, fmt.Sprintf("remote value size did not match metadata for ref %q", ref)
 	}
 	if _, err := vault.Put(ctx, ref, raw, local.PutOptions{Description: m.Description}); err != nil {
-		return fatalf(1, "write local ref %q: %v", ref, err)
+		return 1, fmt.Sprintf("write local ref %q: %v", ref, err)
 	}
-	return 0
+	return 0, ""
+}
+
+func remoteFailCodeMsg(err error) (int, string) {
+	var apiErr *remoteError
+	if errors.As(err, &apiErr) {
+		switch apiErr.status {
+		case 401:
+			return exitcode.SessionLocked, "sign in with keyref remote login"
+		case 404:
+			return exitcode.UnknownRef, "remote entry not found or remote vault unavailable"
+		}
+	}
+	return 1, err.Error()
 }

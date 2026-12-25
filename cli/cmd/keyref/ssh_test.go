@@ -84,7 +84,7 @@ func sshTestKey(t *testing.T, encrypted bool) []byte {
 
 func sshTestGet(t *testing.T, ref string) meta.Entry {
 	t.Helper()
-	out, _ := sshTestInvoke(t, nil, 0, "get", ref, "--format", "json")
+	out, _ := sshTestInvoke(t, nil, 0, "get", ref, "--json")
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(out), &fields); err != nil || fields["ssh_auth"] == nil {
 		t.Fatalf("missing ssh_auth: %s", out)
@@ -104,13 +104,13 @@ func TestSSHMetadata(t *testing.T) {
 	sshTestInvoke(t, []byte(sshTestPassword+"\n"), 0, "set", "ssh-password", "--type", "ssh", "--auth", "password", "--host", "example.com", "--port", "2222", "--username", "alice")
 	checks := [][]string{{"--type", "ssh"}, {"--url", "example.com"}, {"--url", "example.com:2222"}}
 	for _, filter := range checks {
-		out, _ := sshTestInvoke(t, nil, 0, append([]string{"list", "--format", "json"}, filter...)...)
+		out, _ := sshTestInvoke(t, nil, 0, append([]string{"list", "--json"}, filter...)...)
 		var entries []meta.Entry
 		if err := json.Unmarshal([]byte(out), &entries); err != nil || len(entries) != 1 || entries[0].Ref != "ssh-password" {
 			t.Fatalf("list filter %v returned unexpected metadata", filter)
 		}
 	}
-	out, _ := sshTestInvoke(t, nil, 0, "list", "--format", "json", "--url", "example.com:22")
+	out, _ := sshTestInvoke(t, nil, 0, "list", "--json", "--url", "example.com:22")
 	var entries []meta.Entry
 	if err := json.Unmarshal([]byte(out), &entries); err != nil || len(entries) != 0 {
 		t.Fatal("SSH port mismatch passed the list filter")
@@ -197,7 +197,7 @@ func TestSSHCommand(t *testing.T) {
 	}
 
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["/bin/true"],"ssh_ref":"missing"}}}`)
-	if !strings.Contains(mcpText(t, resp), "exit_code: 11") {
+	if !strings.Contains(mcpText(t, resp), `"exit_code":11`) {
 		t.Fatal("MCP did not return unknown ref for ssh_ref")
 	}
 }

@@ -39,7 +39,7 @@ func TestLocalRenamePreservesCLIAndLibraryLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := localRun(t, env, "", "rename", "old-login", "new-login", "--vault", "local"); r.code != 0 || r.stdout != "renamed \"old-login\" to \"new-login\"\n" || r.stderr != "" {
+	if r := localRun(t, env, "", "rename", "old-login", "new-login", "--vault", "local"); r.code != 0 || r.stdout != "Renamed local/old-login to new-login\n" || r.stderr != "" {
 		t.Fatalf("rename: %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	after, err := vault.Stat(ctx, "new-login")
@@ -72,7 +72,7 @@ func TestLocalRenamePreservesCLIAndLibraryLogin(t *testing.T) {
 
 func TestLocalCredentialCommandDiagnostics(t *testing.T) {
 	_, _, env := localHome(t)
-	if r := localRun(t, env, "", "get", "old", "--vault", "missing", "--format", "json", "--reveal"); r.code != 2 || !strings.Contains(r.stderr, "cannot be combined") {
+	if r := localRun(t, env, "", "get", "old", "--vault", "missing", "--json", "--reveal"); r.code != 2 || !strings.Contains(r.stderr, "cannot be combined") {
 		t.Fatalf("get option validation: %d %q", r.code, r.stderr)
 	}
 	if r := localRun(t, env, "", "init"); r.code != 0 {

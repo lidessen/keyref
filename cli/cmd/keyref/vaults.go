@@ -149,7 +149,7 @@ func writableSource(p config.Paths, override string) (source.Spec, *remoteClient
 	}
 }
 
-func listSources(p config.Paths, override, format string, filter listFilter) int {
+func listSources(p config.Paths, override string, jsonOut bool, filter listFilter) int {
 	var specs []source.Spec
 	var c *remoteClient
 	var err error
@@ -223,5 +223,5 @@ func listSources(p config.Paths, override, format string, filter listFilter) int
 	if remoteWarning != "" {
 		fmt.Fprintf(os.Stderr, "keyref: warning: %s\n", remoteWarning)
 	}
-	return printEntries(filterEntries(entries, filter), format)
+	return printEntries(filterEntries(entries, filter), jsonOut)
 }

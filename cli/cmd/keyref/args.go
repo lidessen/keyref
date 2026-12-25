@@ -13,7 +13,7 @@ import (
 // after the positional arguments, and returns the positionals.
 //
 // Go's flag package stops at the first non-flag argument, so
-// "keyref get ref --format json" would otherwise be read as three
+// "keyref get ref --json" would otherwise be read as two
 // positional arguments and fail. Flags are permuted only up to a "--"
 // separator; everything after it is returned verbatim as positionals.
 func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {

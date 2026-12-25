@@ -298,8 +298,8 @@ func TestLegacyV1AllowCommandsCLICommandsStayUnchanged(t *testing.T) {
 		args    []string
 		wantOut string
 	}{
-		{"list", []string{"list", "--format", "json"}, `"neowind"`},
-		{"get", []string{"get", "legacy", "--format", "json"}, `"neowind"`},
+		{"list", []string{"list", "--json"}, `"neowind"`},
+		{"get", []string{"get", "legacy", "--json"}, `"neowind"`},
 		{"doctor", []string{"doctor", "--json"}, `"key_available":true`},
 		{"exec --dry-run", []string{"exec", "--dry-run", "--env", "K=legacy", "--", "/usr/bin/true"}, "command policy: allowed"},
 	} {
@@ -364,8 +364,8 @@ func TestLegacyPreMetaVaultCLICommandsStayUnchanged(t *testing.T) {
 		wantCode int
 		wantOut  string
 	}{
-		{"list", []string{"list", "--format", "json"}, 0, "[]"},
-		{"get", []string{"get", "legacy", "--format", "json"}, 0, `"masked": "***"`},
+		{"list", []string{"list", "--json"}, 0, "[]"},
+		{"get", []string{"get", "legacy", "--json"}, 0, `"masked":"***"`},
 		{"status", []string{"status"}, 0, "key: KEYREF_LOCAL_MASTER"},
 		{"doctor", []string{"doctor", "--json"}, 0, `"key_available":true`},
 		{"exec --dry-run", []string{"exec", "--dry-run", "--env", "K=legacy", "--", "/usr/bin/true"}, 0, "command policy: allowed"},
@@ -542,7 +542,7 @@ func TestMCPSyncMissingIdentityDoesNotCreateKeyring(t *testing.T) {
 	before := snapshotDir(t, dir)
 	resp, _ := mcpRoundTrip(t, srv, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list","arguments":{}}}`)
 	text := mcpText(t, resp)
-	if !strings.Contains(text, "exit_code: 1") {
+	if !strings.Contains(text, `"exit_code":1`) {
 		t.Fatalf("expected error result on missing identity: %q", text)
 	}
 	if _, err := os.Stat(ringDir); !errors.Is(err, os.ErrNotExist) {
@@ -583,7 +583,7 @@ func TestMCPLockToggleAndRepeatedQueries(t *testing.T) {
 	defer localSrv.close()
 	for i := 1; i <= 2; i++ {
 		text := mcpList(t, localSrv, i)
-		if !strings.Contains(text, `"ref": "tok"`) {
+		if !strings.Contains(text, `"ref":"tok"`) {
 			t.Fatalf("local query %d failed: %q", i, text)
 		}
 	}
@@ -591,21 +591,21 @@ func TestMCPLockToggleAndRepeatedQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, _ := mcpRoundTrip(t, localSrv, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get","arguments":{"ref":"tok"}}}`)
-	if text := mcpText(t, resp); !strings.Contains(text, "exit_code: 12") {
+	if text := mcpText(t, resp); !strings.Contains(text, `"exit_code":12`) {
 		t.Fatalf("locked local get = %q, want exit_code 12", text)
 	}
 	if err := os.Remove(p.LockFile); err != nil {
 		t.Fatal(err)
 	}
 	resp, _ = mcpRoundTrip(t, localSrv, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get","arguments":{"ref":"tok"}}}`)
-	if text := mcpResultText(t, resp); !strings.Contains(text, `"ref": "tok"`) {
+	if text := mcpResultText(t, resp); !strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("unlocked local get = %q", text)
 	}
 
 	// Pinning against runtime KEYREF_VAULT change.
 	t.Setenv(source.EnvVault, source.SyncName)
 	text := mcpList(t, localSrv, 5)
-	if !strings.Contains(text, `"ref": "tok"`) {
+	if !strings.Contains(text, `"ref":"tok"`) {
 		t.Fatalf("local MCP session was affected by runtime KEYREF_VAULT: %q", text)
 	}
 
@@ -622,7 +622,7 @@ func TestMCPLockToggleAndRepeatedQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, _ = mcpRoundTrip(t, syncSrv, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list","arguments":{}}}`)
-	if text := mcpText(t, resp); !strings.Contains(text, "exit_code: 12") {
+	if text := mcpText(t, resp); !strings.Contains(text, `"exit_code":12`) {
 		t.Fatalf("locked sync list = %q, want exit_code 12", text)
 	}
 	if err := os.Remove(p.LockFile); err != nil {
