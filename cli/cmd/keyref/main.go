@@ -769,7 +769,7 @@ func collectLocalStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
 		Path:   spec.Path,
 		Locked: &isLocked,
 	}
-	opts := localvault.Options{Home: p.Dir, LookupEnv: os.LookupEnv}
+	opts := localvault.Options{Home: p.Dir, LookupEnv: os.LookupEnv, AllowLocked: true}
 	var envErr error
 	if _, present := os.LookupEnv(localvault.EnvMaster); present {
 		_, envErr = localvault.KeySource(opts, spec.Path)
@@ -795,6 +795,9 @@ func collectLocalStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
 			st.Key = src
 		case errors.Is(err, localvault.ErrInvalidEnvKey):
 			st.Key = "invalid"
+			st.KeyError = err.Error()
+		case errors.Is(err, localvault.ErrKeyringUnavailable):
+			st.Key = "unavailable"
 			st.KeyError = err.Error()
 		case errors.Is(err, localvault.ErrKey):
 			st.Key = "missing"

@@ -72,6 +72,10 @@ var (
 	// ErrRollbackFailed reports that vault creation failed and removing the
 	// newly created vault file or closing the new store also failed.
 	ErrRollbackFailed = errors.New("new local vault rollback failed")
+	// ErrKeyringUnavailable reports that the keyring backend could not be
+	// opened or accessed. It is paired with ErrKey for callers that only
+	// check ErrKey, while status can distinguish it from a missing entry.
+	ErrKeyringUnavailable = errors.New("keyring backend unavailable")
 )
 
 // safeError exposes fixed message text while keeping the sentinels and
@@ -255,8 +259,12 @@ func localLocation(home, name string, entry Entry, reason Reason) (Location, err
 //
 // When the environment does not provide a key, Key reads the vault's store
 // id and fetches service "keyref", user "local-master-<store id>" from the
-// keyring. Keyring lookup is strictly read-only.
+// keyring. Keyring lookup is strictly read-only. A locked session fails
+// closed unless Options.AllowLocked is set.
 func Key(opts Options, vaultPath string) ([]byte, error) {
+	if err := checkSessionLock(opts); err != nil {
+		return nil, err
+	}
 	lookup := opts.lookup()
 	if encoded, present := lookup(EnvMaster); present {
 		key, err := decodeKey(encoded)
@@ -271,14 +279,14 @@ func Key(opts Options, vaultPath string) ([]byte, error) {
 	}
 	ks, err := OpenKeyring(opts, true)
 	if err != nil {
-		return nil, errf("could not open the keyring", err, ErrKey)
+		return nil, errf("could not open the keyring", err, ErrKey, ErrKeyringUnavailable)
 	}
 	encoded, err := ks.Get(keyringService, keyringPrefix+id)
 	if err != nil {
 		if errors.Is(err, ErrKeyringNotFound) {
 			return nil, errf(fmt.Sprintf("no keyring entry for this vault; set %s", EnvMaster), nil, ErrKey)
 		}
-		return nil, errf("could not read the keyring", err, ErrKey)
+		return nil, errf("could not read the keyring", err, ErrKey, ErrKeyringUnavailable)
 	}
 	key, err := decodeKey(encoded)
 	if err != nil {
@@ -308,13 +316,13 @@ func KeySource(opts Options, vaultPath string) (string, error) {
 	}
 	ks, err := OpenKeyring(opts, true)
 	if err != nil {
-		return "", errf("could not open the keyring", err, ErrKey)
+		return "", errf("could not open the keyring", err, ErrKey, ErrKeyringUnavailable)
 	}
 	if _, err := ks.Get(keyringService, keyringPrefix+id); err != nil {
 		if errors.Is(err, ErrKeyringNotFound) {
 			return "", errf("no keyring entry for this vault", nil, ErrKey)
 		}
-		return "", errf("could not read the OS keyring", err)
+		return "", errf("could not read the OS keyring", err, ErrKey, ErrKeyringUnavailable)
 	}
 	return "keyring", nil
 }
@@ -327,6 +335,9 @@ func KeySource(opts Options, vaultPath string) (string, error) {
 // overwritten; if writing it fails, the fresh vault file is removed
 // again. The master key is wiped before Create returns.
 func Create(opts Options) (*local.Store, Location, error) {
+	if err := checkSessionLock(opts); err != nil {
+		return nil, Location{}, err
+	}
 	loc, err := ResolvePath(opts)
 	if err != nil {
 		return nil, Location{}, err
@@ -340,6 +351,9 @@ func Create(opts Options) (*local.Store, Location, error) {
 
 // CreateAt provisions a new local vault at an already resolved location.
 func CreateAt(opts Options, loc Location) (*local.Store, error) {
+	if err := checkLocationLock(opts, loc); err != nil {
+		return nil, err
+	}
 	if loc.Path == "" || !filepath.IsAbs(loc.Path) {
 		return nil, errf("vault path must be absolute", nil, ErrInvalidConfig)
 	}
@@ -488,6 +502,27 @@ func checkLock(home string) error {
 		return ErrVaultLocked
 	}
 	return nil
+}
+
+func checkSessionLock(opts Options) error {
+	if opts.AllowLocked {
+		return nil
+	}
+	home, err := resolveHome(opts)
+	if err != nil {
+		return err
+	}
+	return checkLock(home)
+}
+
+func checkLocationLock(opts Options, loc Location) error {
+	if opts.AllowLocked {
+		return nil
+	}
+	if loc.Home != "" {
+		return checkLock(loc.Home)
+	}
+	return checkSessionLock(opts)
 }
 
 // UseSecret opens the local vault read-only, runs fn with the decrypted

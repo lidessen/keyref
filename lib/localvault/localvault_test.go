@@ -595,6 +595,168 @@ func TestKeyEnvironmentPrecedenceAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestKeySourceDistinguishesUnavailableFromMissing(t *testing.T) {
+	base := newPrivateDir(t)
+	home := newPrivateDir(t)
+	path := filepath.Join(home, "vault.db")
+	createVaultAt(t, path, randomKey(t))
+
+	// An unusable keyring directory is a backend failure, not a missing entry.
+	parentFile := filepath.Join(base, "ring-parent")
+	if err := os.WriteFile(parentFile, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badRing := filepath.Join(parentFile, "ring")
+	_, err := KeySource(Options{
+		Home:      home,
+		LookupEnv: mapLookup(map[string]string{EnvKeyringDir: badRing}),
+	}, path)
+	if !errors.Is(err, ErrKeyringUnavailable) {
+		t.Fatalf("unusable keyring dir = %v, want ErrKeyringUnavailable", err)
+	}
+	if !errors.Is(err, ErrKey) {
+		t.Fatalf("unusable keyring dir = %v, want ErrKey compatibility", err)
+	}
+	if errors.Is(err, ErrKeyringNotFound) {
+		t.Fatalf("unusable keyring dir misclassified as missing entry: %v", err)
+	}
+	if err.Error() != "could not read the OS keyring" {
+		t.Fatalf("unusable keyring diagnostic = %q", err.Error())
+	}
+	if strings.Contains(err.Error(), parentFile) || strings.Contains(err.Error(), badRing) {
+		t.Fatalf("unavailable diagnostic leaked a path: %q", err.Error())
+	}
+
+	// Absent entry (missing keyring directory or empty directory) is a
+	// missing key, not an unavailable backend.
+	for _, tc := range []struct {
+		name string
+		ring string
+	}{
+		{"missing keyring dir", filepath.Join(base, "missing-ring")},
+		{"empty keyring dir", filepath.Join(base, "empty-ring")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "empty keyring dir" {
+				if err := os.Mkdir(tc.ring, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := KeySource(Options{
+				Home:      home,
+				LookupEnv: mapLookup(map[string]string{EnvKeyringDir: tc.ring}),
+			}, path)
+			if !errors.Is(err, ErrKey) {
+				t.Fatalf("missing entry = %v, want ErrKey", err)
+			}
+			if errors.Is(err, ErrKeyringUnavailable) {
+				t.Fatalf("missing entry reported unavailable: %v", err)
+			}
+			if err.Error() != "no keyring entry for this vault" {
+				t.Fatalf("missing entry diagnostic = %q", err.Error())
+			}
+		})
+	}
+
+	// The same distinction holds for an injected backend error.
+	ks := newFakeKeyring()
+	ks.getErr = errors.New("synthetic-backend-down-marker")
+	_, err = KeySource(Options{Home: home, LookupEnv: noEnv, Keyring: ks}, path)
+	if !errors.Is(err, ErrKeyringUnavailable) || !errors.Is(err, ErrKey) {
+		t.Fatalf("backend read error = %v, want ErrKeyringUnavailable and ErrKey", err)
+	}
+	if strings.Contains(err.Error(), "synthetic-backend-down-marker") {
+		t.Fatalf("backend error leaked cause: %q", err.Error())
+	}
+	_, err = KeySource(Options{Home: home, LookupEnv: noEnv, Keyring: newFakeKeyring()}, path)
+	if !errors.Is(err, ErrKey) || errors.Is(err, ErrKeyringUnavailable) {
+		t.Fatalf("missing injected entry = %v, want missing ErrKey only", err)
+	}
+}
+
+func TestKeyAndCreateEnforceSessionLock(t *testing.T) {
+	home := newPrivateDir(t)
+	vaultPath := filepath.Join(home, "vault.db")
+	key := randomKey(t)
+	createVaultAt(t, vaultPath, key)
+	encoded := base64.StdEncoding.EncodeToString(key)
+	if err := os.WriteFile(filepath.Join(home, LockFileName), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{"environment key", Options{Home: home, LookupEnv: masterLookup(encoded)}},
+		{"malformed environment", Options{Home: home, LookupEnv: masterLookup("bad")}},
+	} {
+		t.Run("Key "+tc.name, func(t *testing.T) {
+			if _, err := Key(tc.opts, vaultPath); !errors.Is(err, ErrVaultLocked) {
+				t.Fatalf("Key = %v, want ErrVaultLocked", err)
+			}
+		})
+	}
+	ks := newFakeKeyring()
+	if _, err := Key(Options{Home: home, LookupEnv: noEnv, Keyring: ks}, vaultPath); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("Key keyring = %v, want ErrVaultLocked", err)
+	}
+	if ks.gets != 0 {
+		t.Fatal("Key accessed the keyring while locked")
+	}
+	unlockedKey := Options{Home: home, LookupEnv: masterLookup(encoded), AllowLocked: true}
+	got, err := Key(unlockedKey, vaultPath)
+	if err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("AllowLocked Key = %x, %v", got, err)
+	}
+	wipeKey(got)
+
+	createPath := filepath.Join(home, "created.db")
+	createOpts := Options{Home: home, VaultPath: createPath, LookupEnv: masterLookup(encoded)}
+	if _, _, err := Create(createOpts); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("Create locked = %v, want ErrVaultLocked", err)
+	}
+	if _, err := os.Stat(createPath); !os.IsNotExist(err) {
+		t.Fatalf("locked Create created a vault file: %v", err)
+	}
+	ksCreate := newFakeKeyring()
+	if _, _, err := Create(Options{Home: home, VaultPath: createPath, LookupEnv: noEnv, Keyring: ksCreate}); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("Create keyring locked = %v, want ErrVaultLocked", err)
+	}
+	if ksCreate.gets != 0 || ksCreate.sets != 0 {
+		t.Fatal("locked Create touched the keyring")
+	}
+	if _, err := os.Stat(createPath); !os.IsNotExist(err) {
+		t.Fatalf("locked keyring Create created a vault file: %v", err)
+	}
+	allowedCreate := createOpts
+	allowedCreate.AllowLocked = true
+	created, _, err := Create(allowedCreate)
+	if err != nil {
+		t.Fatalf("AllowLocked Create: %v", err)
+	}
+	if err := created.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	atPath := filepath.Join(home, "at.db")
+	atOpts := Options{Home: home, LookupEnv: masterLookup(encoded)}
+	if _, err := CreateAt(atOpts, Location{Path: atPath, Home: home}); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("CreateAt locked = %v, want ErrVaultLocked", err)
+	}
+	if _, err := os.Stat(atPath); !os.IsNotExist(err) {
+		t.Fatalf("locked CreateAt created a vault file: %v", err)
+	}
+	atOpts.AllowLocked = true
+	atVault, err := CreateAt(atOpts, Location{Path: atPath, Home: home})
+	if err != nil {
+		t.Fatalf("AllowLocked CreateAt: %v", err)
+	}
+	if err := atVault.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEnvironmentKeyPrecedesKeyringAcrossAPIs(t *testing.T) {
 	base := newPrivateDir(t)
 	home := newPrivateDir(t)

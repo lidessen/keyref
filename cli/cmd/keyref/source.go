@@ -372,6 +372,9 @@ func cmdInit(args []string) int {
 	if spec.Kind != source.KindLocal {
 		return usageError("init", "init creates a local vault; the paired vault is created on iOS")
 	}
+	if locked(p) {
+		return fatalf(exitcode.SessionLocked, "%v", errLocalLocked)
+	}
 	if _, err := os.Stat(spec.Path); err == nil {
 		return fatalf(1, "local source %q already has a vault at %s; refusing to overwrite it", spec.Name, spec.Path)
 	}
@@ -380,6 +383,9 @@ func cmdInit(args []string) int {
 	}
 	vault, _, err := localvault.Create(localvault.Options{Home: p.Dir, VaultPath: spec.Path, LookupEnv: os.LookupEnv})
 	if err != nil {
+		if errors.Is(err, localvault.ErrVaultLocked) {
+			return fatalf(exitcode.SessionLocked, "%v", errLocalLocked)
+		}
 		if errors.Is(err, localvault.ErrKey) || errors.Is(err, localvault.ErrKeyExists) {
 			return fatalf(1, "%v", err)
 		}

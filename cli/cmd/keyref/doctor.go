@@ -129,7 +129,7 @@ func doctorSchema(path string, kind source.Kind) (string, string) {
 
 func doctorKey(path, id string) (*bool, string) {
 	available := false
-	opts := localvault.Options{LookupEnv: os.LookupEnv}
+	opts := localvault.Options{LookupEnv: os.LookupEnv, AllowLocked: true}
 	if _, ok := os.LookupEnv(localvault.EnvMaster); ok {
 		_, err := localvault.KeySource(opts, path)
 		available = err == nil
