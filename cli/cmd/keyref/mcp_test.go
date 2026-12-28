@@ -13,11 +13,11 @@ import (
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/device"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/pair"
 	"github.com/lidessen/keyref/cli/internal/session"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
 // mcpRoundTrip drives one session with a single JSON request line and
@@ -233,7 +233,7 @@ func TestMCPToolListUnpaired(t *testing.T) {
 
 func TestMCPToolGetUnknownRef(t *testing.T) {
 	mcpPairedEnv(t)
-	ks, err := keyring.NewDirStore(os.Getenv("KEYREF_KEYRING_DIR"))
+	ks, err := localvault.NewDirStore(os.Getenv("KEYREF_KEYRING_DIR"))
 	if err != nil {
 		t.Fatal(err)
 	}

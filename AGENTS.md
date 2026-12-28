@@ -10,7 +10,7 @@ The paired-sync trust boundary keeps the root key on the human-owned client and 
 
 ## Status (2026-11-19)
 
-- **Active:** embedding surfaces — the standalone `lib` module is extracted, the CLI's `local` source is stable, `keyref mcp` serves whichever source it pinned at startup, and `lib/local` classifies its failures (design §17.7). The engine imports no CLI code; remaining local debt is K1's audit trail and project-level allowlist, both of which need a design decision beyond §16.
+- **Active:** embedding surfaces — the standalone `lib` module is extracted, the CLI's `local` source is stable, `keyref mcp` serves whichever source it pinned at startup, `lib/local` classifies its failures (design §17.7), and `lib/localvault` exposes the CLI's local path, keyring and master-key lifecycle to embedders. The engine imports no CLI code; remaining local debt is K1's audit trail and project-level allowlist, both of which need a design decision beyond §16.
 - **Frozen:** the paired/sync path. The server stays buildable and self-hostable, but gets no new sync-protocol features.
 - **Deferred:** the human-facing app and approvals. The native iOS app and the Android SMS collector were removed from this repository; the app is planned as a WebView shell over a web UI. The design and protocol docs still describe the intended owner model and are the spec of record for that work.
 - **Account vault:** opt-in GitHub device authorization and server-managed vault keys. Use the shared data commands with `--vault remote`. The `remote` command contains `login` and `logout`. See [server setup](server/README.md#github-account-vault).
@@ -24,7 +24,7 @@ The paired-sync trust boundary keeps the root key on the human-owned client and 
 | `docs/ios-ui.md` | Interaction spec for the deferred app: information architecture, per-screen states and final copy |
 | `PROJECT-MAP.md` | Project governance map (Chinese) — strategic goals, architecture, mechanisms, risks |
 | `proto/` | Shared Go module: `crypto/` (HPKE, AEAD, HKDF, keys) and `wire/` (transcripts, entity ids, signatures) |
-| `lib/` | Standalone Go module for embedding: `local/` (offline encrypted store), `exec/` (policy checks, injection, spawn, redaction), `secret/` (guarded buffers), `exitcode/` |
+| `lib/` | Standalone Go module for embedding: `local/` (offline encrypted store), `localvault/` (default local vault paths, keyring/`KEYREF_LOCAL_MASTER` master keys, safe open/create), `exec/` (policy checks, injection, spawn, redaction), `secret/` (guarded buffers), `exitcode/` |
 | `server/` | `keyref-server`: ciphertext sync API, Go + embedded SQLite (frozen; self-hostable) |
 | `cli/` | The `keyref` CLI (Go) — the agent-facing entry point |
 | `tools/vectordump/` | Generates the cross-language golden vectors from Go (the reference implementation) |
@@ -88,7 +88,7 @@ Use `keyref vault list|default|add|remove` to manage vault registrations and the
 
 Read-only CLI operations, including `list`, masked `get`, `status`, `doctor`, vault queries, and dry runs, make no local state writes. MCP pins one local or sync vault at startup. MCP `exec` returns compact JSON in the tool result's text content with `exit_code`, `stdout`, and `stderr`. Tool errors can return `exit_code` and `message`.
 
-A local source's master key lives in the OS keyring (`cli/internal/localvault`), with `KEYREF_LOCAL_MASTER` (32 random bytes, standard base64) overriding it for headless use. An environment-provided key is never copied into the keyring. Local refs are stored one-way (the row id is an HMAC of the ref). The ref, mask, size, description and host restrictions live in a separately encrypted meta blob, so `list` and `get` read meta without decrypting the secret. The GitHub account vault requires terminal confirmation for each CLI invocation that injects credentials. Paired vault access comes from the device's item grants or an owner approval.
+A local source's master key lives in the OS keyring (`lib/localvault`), with `KEYREF_LOCAL_MASTER` (32 random bytes, standard base64) overriding it for headless use. An environment-provided key is never copied into the keyring. Local refs are stored one-way (the row id is an HMAC of the ref). The ref, mask, size, description and host restrictions live in a separately encrypted meta blob, so `list` and `get` read meta without decrypting the secret. The GitHub account vault requires terminal confirmation for each CLI invocation that injects credentials. Paired vault access comes from the device's item grants or an owner approval.
 
 ### Shared protocol module
 
@@ -100,7 +100,7 @@ VMK (human-owned root key) wraps item keys → item keys encrypt metadata and se
 
 ### Standalone library
 
-`lib/` is the embedder-facing module (design §17.7). `lib/local` is the offline encrypted store (`Create`/`Open`/`Put`/`Use`/`Delete`/`List`/`Stat`/`Import`/`Close`). `lib/exec` is the execution engine (`Run`, `Redactor`, `CheckCommand`, `CollectRefs`). Source adapters translate their metadata into `exec.Policy` and select how the engine uses command names. `lib/secret` holds guarded buffers, and `lib/exitcode` pins §7.6. Source-specific code stays in the `cli` module.
+`lib/` is the embedder-facing module (design §17.7). `lib/local` is the offline encrypted store (`Create`/`Open`/`Put`/`Use`/`Delete`/`List`/`Stat`/`Import`/`Close`) and stays free of keyring, D-Bus, wincred, `lib/localvault` and `cli/`. `lib/localvault` is the public default-local-vault adapter (`DefaultHome`, `ResolvePath`, `Key`, `KeySource`, `Create`, `Open`, `OpenReadOnly`, `UseSecret`, `UseLogin`, `SecretStore`/`OSKeyring`/`DirStore`); the CLI reuses it for home resolution, strict `sources.json` parsing, keyring access and master-key resolution. `lib/exec` is the execution engine (`Run`, `Redactor`, `CheckCommand`, `CollectRefs`). Source adapters translate their metadata into `exec.Policy` and select how the engine uses command names. `lib/secret` holds guarded buffers, and `lib/exitcode` pins §7.6. Source-specific code stays in the `cli` module.
 
 ### Execution path
 

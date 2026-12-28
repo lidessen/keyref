@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/lib/exitcode"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/proto/remote"
 )
 
@@ -63,7 +63,7 @@ func TestPushPull(t *testing.T) {
 	newClient := func() []string {
 		t.Helper()
 		home, ringDir, env := localHome(t)
-		store, err := keyring.NewDirStore(ringDir)
+		store, err := localvault.NewDirStore(ringDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +212,7 @@ func TestPushPartialAndSingleFailureReceipts(t *testing.T) {
 	defer server.Close()
 
 	home, ringDir, env := localHome(t)
-	store, err := keyring.NewDirStore(ringDir)
+	store, err := localvault.NewDirStore(ringDir)
 	if err != nil {
 		t.Fatal(err)
 	}

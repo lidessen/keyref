@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/lidessen/keyref/cli/internal/config"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/proto/crypto"
 	"github.com/lidessen/keyref/proto/remote"
 )
@@ -206,7 +206,7 @@ func TestRemoteStatus(t *testing.T) {
 	if _, err := os.Stat(ringDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("status touched the missing keyring directory: %v", err)
 	}
-	ks, err := keyring.NewDirStore(ringDir)
+	ks, err := localvault.NewDirStore(ringDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestRemoteLogoutClearsSession(t *testing.T) {
 	if code != 0 || out != "Logged out of remote\n" || stderr != "" || !deleted {
 		t.Fatalf("logout: exit %d stdout %q stderr %q deleted=%v", code, out, stderr, deleted)
 	}
-	if _, err := ks.Get(remoteKeyringService, slot); !errors.Is(err, keyring.ErrNotFound) {
+	if _, err := ks.Get(remoteKeyringService, slot); !errors.Is(err, localvault.ErrNotFound) {
 		t.Fatalf("logout left the keyring session: %v", err)
 	}
 }

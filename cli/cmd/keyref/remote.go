@@ -20,12 +20,12 @@ import (
 	"time"
 
 	"github.com/lidessen/keyref/cli/internal/config"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exec"
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/lib/secret"
 	"github.com/lidessen/keyref/proto/crypto"
 	"github.com/lidessen/keyref/proto/remote"
@@ -112,7 +112,7 @@ func (c *remoteClient) keyringSlot(p config.Paths) string {
 	return c.origin + "|" + filepath.Clean(p.Dir)
 }
 
-func (c *remoteClient) loadSession(p config.Paths, ks keyring.SecretStore) error {
+func (c *remoteClient) loadSession(p config.Paths, ks localvault.SecretStore) error {
 	state, err := ks.Get(remoteKeyringService, c.keyringSlot(p))
 	if err != nil {
 		return err
@@ -140,7 +140,7 @@ func remoteSessionError(err error) int {
 
 func remoteSessionErrorTo(w io.Writer, err error) int {
 	switch {
-	case errors.Is(err, keyring.ErrNotFound):
+	case errors.Is(err, localvault.ErrNotFound):
 		return fatalfTo(w, exitcode.SessionLocked, "sign in with keyref remote login")
 	case errors.Is(err, errRemoteSession):
 		return fatalfTo(w, exitcode.SessionLocked, "%v", err)
@@ -221,7 +221,7 @@ func cmdRemoteLogout(args []string) int {
 	if err := c.request(ctx, http.MethodDelete, "session", nil, nil); err != nil && !remoteSessionExpired(err) {
 		return remoteFail(err)
 	}
-	if err := ks.Delete(remoteKeyringService, slot); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+	if err := ks.Delete(remoteKeyringService, slot); err != nil && !errors.Is(err, localvault.ErrNotFound) {
 		return fatalf(1, "could not clear remote login state")
 	}
 	return printReceipt(*jsonOut, writeReceipt{Action: "logout", Vault: source.RemoteName}, "Logged out of remote")
@@ -281,7 +281,7 @@ func cmdRemoteLogin(args []string) int {
 			if !remoteSessionExpired(err) {
 				return fatalf(1, "%v", err)
 			}
-		case !errors.Is(err, keyring.ErrNotFound) && !errors.Is(err, errRemoteSession):
+		case !errors.Is(err, localvault.ErrNotFound) && !errors.Is(err, errRemoteSession):
 			return remoteSessionError(err)
 		}
 		clear(c.session.VaultKey)
@@ -408,7 +408,7 @@ func validRemoteSession(s remote.Session) bool {
 	return err == nil && len(decoded) == 32 && len(s.VaultKey) == 32
 }
 
-func (c *remoteClient) login(ctx context.Context, ks keyring.SecretStore, slot string, openBrowser bool) error {
+func (c *remoteClient) login(ctx context.Context, ks localvault.SecretStore, slot string, openBrowser bool) error {
 	var d remote.Device
 	if err := c.request(ctx, http.MethodPost, "login/device", nil, &d); err != nil {
 		return err

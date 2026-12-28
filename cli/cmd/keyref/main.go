@@ -26,8 +26,6 @@ import (
 	"github.com/lidessen/keyref/cli/internal/decider"
 	"github.com/lidessen/keyref/cli/internal/device"
 	"github.com/lidessen/keyref/cli/internal/itemcrypt"
-	"github.com/lidessen/keyref/cli/internal/keyring"
-	"github.com/lidessen/keyref/cli/internal/localvault"
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/pair"
 	"github.com/lidessen/keyref/cli/internal/session"
@@ -35,6 +33,7 @@ import (
 	"github.com/lidessen/keyref/cli/internal/syncing"
 	"github.com/lidessen/keyref/lib/exec"
 	"github.com/lidessen/keyref/lib/exitcode"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/lib/secret"
 )
 
@@ -250,7 +249,7 @@ func mustStore() *cache.Store {
 	return st
 }
 
-// mustIdentity loads (or creates) the device identity from the keyring.
+// mustIdentity loads (or creates) the device identity from the localvault.
 func mustIdentity() *device.Identity {
 	id, err := device.LoadOrCreate(secretStore())
 	if err != nil {
@@ -771,10 +770,10 @@ func collectLocalStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
 		Path:   spec.Path,
 		Locked: &isLocked,
 	}
-	ks, ksErr := secretStoreReadOnlyOrError()
+	opts := localvault.Options{Home: p.Dir, Lookup: os.LookupEnv}
 	var envErr error
-	if _, present := os.LookupEnv(localvault.EnvMaster); present && ksErr == nil {
-		_, envErr = localvault.KeySource(ks, spec.Path, os.LookupEnv)
+	if _, present := os.LookupEnv(localvault.EnvMaster); present {
+		_, envErr = localvault.KeySource(opts, spec.Path)
 	}
 	switch _, err := os.Stat(spec.Path); {
 	case errors.Is(err, os.ErrNotExist):
@@ -791,12 +790,7 @@ func collectLocalStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
 	default:
 		exists := true
 		st.Exists = &exists
-		if ksErr != nil {
-			st.Key = "unavailable"
-			st.KeyError = ksErr.Error()
-			break
-		}
-		src, err := localvault.KeySource(ks, spec.Path, os.LookupEnv)
+		src, err := localvault.KeySource(opts, spec.Path)
 		switch {
 		case err == nil:
 			st.Key = src
@@ -1189,7 +1183,7 @@ func runExecCore(opts execOptions) int {
 	if opts.DryRun {
 		id, err = loadIdentityReadOnly()
 	} else {
-		var ks keyring.SecretStore
+		var ks localvault.SecretStore
 		ks, err = secretStoreOrError()
 		if err == nil {
 			id, err = device.LoadOrCreate(ks)

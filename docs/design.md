@@ -1557,11 +1557,11 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 | §7.4 对去掉首尾空白的值建立匹配；只扣留可能成为匹配前缀的尾部 | 已实现（2026-11-13） |
 | `get --reveal` 的控制终端确认 | 已实现（2026-11-19：`/dev/tty` 上输入 `y`/`yes`；无控制终端或未确认即拒绝，退出码 10，无跳过开关；e2e 覆盖无终端、拒绝、确认三种情形） |
 | `keyref mcp --vault`；工具消息进结果 | 已实现（2026-11-19：启动时按 §17.3 选定 source 并固定整个会话——含库路径，会话中途改默认或删除注册都不换库；list/get/exec 在两个 source 上形状相同；工具消息、锁（12）、未配对与退出码都进结果，进程 stderr 不写；e2e 覆盖本地列表、取值、注入脱敏与会话固定） |
-| 库独立 module、导出执行引擎、引擎自有策略类型 | 已实现（2026-11-19：`lib/local`、`lib/exec`、`lib/secret`；引擎用 `exec.Policy`，`RequireAllowList` 取代 `Paired`） |
+| 库独立 module、导出执行引擎、引擎自有策略类型 | 已实现（2026-11-19：`lib/local`、`lib/exec`、`lib/secret`；引擎用 `exec.Policy`，`RequireAllowList` 取代 `Paired`；后续新增 `lib/localvault` 公开本地库路径、keyring 与主密钥生命周期，供 CLI 与嵌入方复用） |
 | 库的错误分类细化 | 已实现（2026-11-19：`ErrStoreNotFound` / `ErrStoreExists` / `ErrInsecurePermissions` / `ErrInvalidKey` / `ErrInvalidRef` / `ErrInvalidValueSize` / `ErrNotFound` / `ErrWriteLimit` / `ErrCorruptStore`，加既有的 `ErrMetaTooLarge` / `ErrClosed`；`Error()` 只返回固定安全文本、底层原因经 `Unwrap` 可取；`context` 取消与超时原样返回；CLI 按分类给人话，`lib/local/README.md` 记录对照表） |
 | `status` 按 source 报告、只读命令不建文件、帮助退出 `0`、`--version` | 已实现（issue #7） |
 
-当前顺序：本地库与执行引擎已拆为独立 `lib` module 并由 `cli` 依赖，`get --reveal` 的控制终端确认、`keyref mcp --vault` 与库的错误分类已落地，K1 的本地审计与项目级 allowlist 仍待补完（两者都需要 §16 之外的设计决定）。Neowind 最小凭证注入的 Keyref 侧契约已验证，真实消费者验收因对方会话的执行授权受阻。owner app、审批与 sync 路径暂缓；GitHub 账号远程库采用 Server 托管密钥，详见下文。`cli/README.md`、`lib/local/README.md` 与 `CLAUDE.md` 描述现状。
+当前顺序：本地库、本地库适配与执行引擎已拆为独立 `lib` module 并由 `cli` 依赖（`lib/local` 保持不含 keyring 的纯存储边界），`get --reveal` 的控制终端确认、`keyref mcp --vault` 与库的错误分类已落地，K1 的本地审计与项目级 allowlist 仍待补完（两者都需要 §16 之外的设计决定）。Neowind 最小凭证注入的 Keyref 侧契约已验证，真实消费者验收因对方会话的执行授权受阻。owner app、审批与 sync 路径暂缓；GitHub 账号远程库采用 Server 托管密钥，详见下文。`cli/README.md`、`lib/local/README.md` 与 `CLAUDE.md` 描述现状。
 
 ## 18. GitHub 账号远程库
 

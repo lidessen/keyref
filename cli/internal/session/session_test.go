@@ -15,7 +15,7 @@ import (
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/client"
 	"github.com/lidessen/keyref/cli/internal/device"
-	"github.com/lidessen/keyref/cli/internal/keyring"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
 const tvDevice = "0123456789abcdef0123456789abcdef"
@@ -27,7 +27,7 @@ func newIdentity(t *testing.T) *device.Identity {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(base) })
-	ks, err := keyring.NewDirStore(filepath.Join(base, "secrets"))
+	ks, err := localvault.NewDirStore(filepath.Join(base, "secrets"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,10 +9,10 @@ import (
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/config"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/session"
 	"github.com/lidessen/keyref/cli/internal/source"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
 // Unlike the built-in names, an initialized vault or a signed-in account
@@ -113,7 +113,7 @@ func writableSource(p config.Paths, override string) (source.Spec, *remoteClient
 		}
 		if spec.Kind == source.KindRemote {
 			c, err := loadRemoteSource(p)
-			if errors.Is(err, keyring.ErrNotFound) {
+			if errors.Is(err, localvault.ErrNotFound) {
 				err = errors.New("sign in with keyref remote login")
 			}
 			return source.Spec{}, c, err
@@ -125,7 +125,7 @@ func writableSource(p config.Paths, override string) (source.Spec, *remoteClient
 		return source.Spec{}, nil, err
 	}
 	c, err := activeRemote(p)
-	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+	if err != nil && !errors.Is(err, localvault.ErrNotFound) {
 		return source.Spec{}, nil, err
 	}
 	if len(specs) == 0 && c != nil {
@@ -158,7 +158,7 @@ func listSources(p config.Paths, override string, all, jsonOut bool, filter list
 		specs, err = activeDiskSources(p, true)
 		if err == nil {
 			c, err = activeRemote(p)
-			if errors.Is(err, keyring.ErrNotFound) {
+			if errors.Is(err, localvault.ErrNotFound) {
 				if len(specs) == 0 {
 					return remoteSessionError(err)
 				}

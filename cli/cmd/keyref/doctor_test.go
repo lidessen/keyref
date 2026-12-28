@@ -13,9 +13,9 @@ import (
 	"testing"
 
 	"github.com/lidessen/keyref/cli/internal/config"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/proto/remote"
 )
 
@@ -310,7 +310,7 @@ func TestDoctorRemoteSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.session != nil {
-				store, err := keyring.NewDirStore(ringDir)
+				store, err := localvault.NewDirStore(ringDir)
 				if err != nil {
 					t.Fatal(err)
 				}

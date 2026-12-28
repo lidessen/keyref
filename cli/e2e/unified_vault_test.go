@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/lib/exitcode"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/proto/remote"
 )
 
@@ -55,7 +55,7 @@ func TestUnifiedLocalAndRemoteVaults(t *testing.T) {
 	}))
 	defer server.Close()
 	env = append(env, "KEYREF_SERVER="+server.URL)
-	store, err := keyring.NewDirStore(ringDir)
+	store, err := localvault.NewDirStore(ringDir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,7 @@ import (
 
 	"github.com/lidessen/keyref/proto/crypto"
 
-	"github.com/lidessen/keyref/cli/internal/keyring"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
 // Keyring service and user names for the two device private keys.
@@ -28,7 +28,7 @@ const (
 
 // Identity is the loaded CLI device identity. The HPKE private key stays
 // in its marshaled form and is handed to proto/crypto per use; the
-// Ed25519 private key is an in-memory seed copy from the keyring.
+// Ed25519 private key is an in-memory seed copy from the localvault.
 type Identity struct {
 	HPKEPublic  []byte // raw 32 bytes (protocol §1.4)
 	HPKEPrivate []byte // circl-scheme-marshaled
@@ -41,18 +41,18 @@ type Identity struct {
 // public key as uppercase hex grouped in fours, A1B2-C3D4-E5F6-7890.
 var fingerprintRe = regexp.MustCompile(`^[0-9A-F]{4}(-[0-9A-F]{4}){3}$`)
 
-// ErrNotFound reports that no CLI device identity is stored in the keyring.
+// ErrNotFound reports that no CLI device identity is stored in the localvault.
 var ErrNotFound = errors.New("device: identity not found")
 
 // Load returns the existing device identity from the keyring without
 // generating or persisting new keys.
-func Load(st keyring.SecretStore) (*Identity, error) {
+func Load(st localvault.SecretStore) (*Identity, error) {
 	hb64, hpkeErr := st.Get(Service, UserHPKE)
 	sb64, signErr := st.Get(Service, UserSign)
 	if hpkeErr == nil && signErr == nil {
 		return decodeIdentity(hb64, sb64)
 	}
-	if errors.Is(hpkeErr, keyring.ErrNotFound) && errors.Is(signErr, keyring.ErrNotFound) {
+	if errors.Is(hpkeErr, localvault.ErrNotFound) && errors.Is(signErr, localvault.ErrNotFound) {
 		return nil, ErrNotFound
 	}
 	return nil, fmt.Errorf("device: load keys: hpke: %v; sign: %v", hpkeErr, signErr)
@@ -60,7 +60,7 @@ func Load(st keyring.SecretStore) (*Identity, error) {
 
 // LoadOrCreate returns the device identity from the keyring, generating
 // and persisting a fresh one on first run (keyref pair).
-func LoadOrCreate(st keyring.SecretStore) (*Identity, error) {
+func LoadOrCreate(st localvault.SecretStore) (*Identity, error) {
 	id, err := Load(st)
 	if err == nil {
 		return id, nil
@@ -90,13 +90,13 @@ func LoadOrCreate(st keyring.SecretStore) (*Identity, error) {
 }
 
 // Delete removes the stored device keys (unpair / local wipe).
-func Delete(st keyring.SecretStore) error {
+func Delete(st localvault.SecretStore) error {
 	hErr := st.Delete(Service, UserHPKE)
 	sErr := st.Delete(Service, UserSign)
-	if hErr != nil && !errors.Is(hErr, keyring.ErrNotFound) {
+	if hErr != nil && !errors.Is(hErr, localvault.ErrNotFound) {
 		return hErr
 	}
-	if sErr != nil && !errors.Is(sErr, keyring.ErrNotFound) {
+	if sErr != nil && !errors.Is(sErr, localvault.ErrNotFound) {
 		return sErr
 	}
 	return nil

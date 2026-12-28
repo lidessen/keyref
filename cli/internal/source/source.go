@@ -9,7 +9,6 @@
 package source
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,31 +20,32 @@ import (
 	"github.com/lidessen/keyref/cli/internal/atomicfile"
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
 // Kind is the backend behind a source name.
-type Kind string
+type Kind = localvault.Kind
 
 const (
 	// KindLocal is an offline, explicitly provisioned SQLite vault.
-	KindLocal Kind = "local"
+	KindLocal = localvault.KindLocal
 	// KindSync is the paired iOS vault. It is read-only for the CLI:
 	// only an owner device may create, edit or delete items.
-	KindSync Kind = "sync"
+	KindSync = localvault.KindSync
 	// KindRemote is the signed-in account vault.
-	KindRemote Kind = "remote"
+	KindRemote = localvault.KindRemote
 )
 
 const (
 	// LocalName is the built-in standalone vault.
-	LocalName = "local"
+	LocalName = localvault.LocalName
 	// SyncName is the built-in paired vault.
-	SyncName   = "sync"
-	RemoteName = "remote"
+	SyncName   = localvault.SyncName
+	RemoteName = localvault.RemoteName
 	// EnvVault overrides the configured default vault.
-	EnvVault = "KEYREF_VAULT"
+	EnvVault = localvault.EnvVault
 	// FileName is the sources configuration inside the 0700 data directory.
-	FileName = "sources.json"
+	FileName = localvault.SourcesFileName
 )
 
 // Reason describes how a vault selection was resolved.
@@ -68,9 +68,9 @@ type Selection struct {
 }
 
 var (
-	ErrUnknown = errors.New("unknown source")
-	ErrInvalid = errors.New("invalid source")
-	ErrBuiltIn = errors.New("built-in source")
+	ErrUnknown = localvault.ErrUnknownVault
+	ErrInvalid = localvault.ErrInvalidConfig
+	ErrBuiltIn = localvault.ErrBuiltIn
 )
 
 // Spec is the resolved source of one command.
@@ -82,10 +82,7 @@ type Spec struct {
 }
 
 // Entry is one configured source.
-type Entry struct {
-	Kind Kind   `json:"kind"`
-	Path string `json:"path,omitempty"`
-}
+type Entry = localvault.Entry
 
 // Config is the resolved sources configuration, built-ins included.
 type Config struct {
@@ -104,49 +101,19 @@ type document struct {
 func Path(p config.Paths) string { return filepath.Join(p.Dir, FileName) }
 
 func builtins(p config.Paths) map[string]Entry {
-	return map[string]Entry{
-		LocalName:  {Kind: KindLocal, Path: filepath.Join(p.Dir, "local.db")},
-		SyncName:   {Kind: KindSync},
-		RemoteName: {Kind: KindRemote},
-	}
+	return localvault.BuiltinEntries(p.Dir)
 }
 
 // Load reads sources.json, falling back to the built-in defaults when
-// the file does not exist. Unknown fields and unknown kinds are errors
-// rather than things to ignore.
+// the file does not exist. The schema is parsed strictly by
+// lib/localvault: unknown fields, unknown kinds, relative paths and
+// built-in name overrides are errors rather than things to ignore.
 func Load(p config.Paths) (*Config, error) {
-	cfg := &Config{Default: LocalName, Sources: builtins(p)}
-	raw, err := os.ReadFile(Path(p))
-	if errors.Is(err, os.ErrNotExist) {
-		return cfg, nil
-	}
+	src, err := localvault.LoadSources(p.Dir)
 	if err != nil {
 		return nil, err
 	}
-	var doc document
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	for name, entry := range doc.Sources {
-		if _, built := cfg.Sources[name]; built {
-			return nil, fmt.Errorf("%w: %q is built in", ErrBuiltIn, name)
-		}
-		e, err := normalize(p, name, entry)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Sources[name] = e
-	}
-	if doc.Default != "" {
-		if _, ok := cfg.Sources[doc.Default]; !ok {
-			return nil, fmt.Errorf("%w: default %q", ErrUnknown, doc.Default)
-		}
-		cfg.Default = doc.Default
-		cfg.HasDefault = true
-	}
-	return cfg, nil
+	return &Config{Default: src.Default, HasDefault: src.HasDefault, Sources: src.Entries}, nil
 }
 
 // save persists the default and the non-built-in sources. Callers hold
@@ -352,17 +319,7 @@ func SetDefault(p config.Paths, name string) error {
 // ValidateAdd checks the name and optional path of a new source without
 // resolving or creating configuration paths.
 func ValidateAdd(name, path string) error {
-	if !validName(name) {
-		return fmt.Errorf("%w: a source name is 1 to 32 characters of a-z, 0-9, '-' or '_'", ErrInvalid)
-	}
-	switch name {
-	case LocalName, SyncName, RemoteName:
-		return fmt.Errorf("%w: %q", ErrBuiltIn, name)
-	}
-	if path != "" && !filepath.IsAbs(path) {
-		return fmt.Errorf("%w: source %q needs an absolute vault path", ErrInvalid, name)
-	}
-	return nil
+	return localvault.ValidateSource(name, path)
 }
 
 // Add registers another local vault under its own name.
@@ -416,34 +373,5 @@ func Remove(p config.Paths, name string) error {
 }
 
 func normalize(p config.Paths, name string, entry Entry) (Entry, error) {
-	if !validName(name) {
-		return Entry{}, fmt.Errorf("%w: source name %q", ErrInvalid, name)
-	}
-	switch entry.Kind {
-	case KindLocal:
-		if entry.Path == "" {
-			entry.Path = filepath.Join(p.Dir, name+".db")
-		}
-		if !filepath.IsAbs(entry.Path) {
-			return Entry{}, fmt.Errorf("%w: source %q needs an absolute vault path", ErrInvalid, name)
-		}
-		return entry, nil
-	default:
-		return Entry{}, fmt.Errorf("%w: source %q has unsupported kind %q", ErrInvalid, name, entry.Kind)
-	}
-}
-
-func validName(name string) bool {
-	if name == "" || len(name) > 32 {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-	return true
+	return localvault.NormalizeSource(p.Dir, name, entry)
 }

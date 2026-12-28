@@ -21,9 +21,9 @@ import (
 	"github.com/lidessen/keyref/cli/internal/cache"
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/device"
-	"github.com/lidessen/keyref/cli/internal/keyring"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 	keycrypto "github.com/lidessen/keyref/proto/crypto"
 	"github.com/lidessen/keyref/proto/remote"
 )
@@ -456,7 +456,7 @@ func TestSetWriteProtectionAndSavedDefaultNoScan(t *testing.T) {
 	if err := source.SetDefault(p, source.LocalName); err != nil {
 		t.Fatal(err)
 	}
-	ks, err := keyring.NewDirStore(ring)
+	ks, err := localvault.NewDirStore(ring)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestDoctorKeyringDirSourceForLocalAndRemote(t *testing.T) {
 	if err := vault.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ks, err := keyring.NewDirStore(ring)
+	ks, err := localvault.NewDirStore(ring)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestMCPLockToggleAndRepeatedQueries(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ks, err := keyring.NewDirStore(os.Getenv("KEYREF_KEYRING_DIR"))
+	ks, err := localvault.NewDirStore(os.Getenv("KEYREF_KEYRING_DIR"))
 	if err != nil {
 		t.Fatal(err)
 	}

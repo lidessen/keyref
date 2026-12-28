@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/atomicfile"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
 // DefaultOrigin is the compiled-in official hosted origin. It is still
@@ -24,8 +25,8 @@ const DefaultOrigin = "https://sync.example"
 const EnvServer = "KEYREF_SERVER"
 
 // EnvHome overrides the data directory (tests and e2e runs; not a
-// secret-related knob).
-const EnvHome = "KEYREF_HOME"
+// secret-related knob). It is the same variable lib/localvault reads.
+const EnvHome = localvault.EnvHome
 
 // serverFile holds the origin inside the data directory.
 const serverFile = "server.conf"
@@ -33,7 +34,7 @@ const serverFile = "server.conf"
 // lockFile is the `keyref lock` flag. It lives in the data directory,
 // never in the sync cache: a local source must not depend on any sync
 // file (design v0.10 §17.8).
-const lockFile = "locked"
+const lockFile = localvault.LockFileName
 
 // Paths bundles the resolved CLI locations.
 type Paths struct {
@@ -45,13 +46,9 @@ type Paths struct {
 
 // Locate returns the data-directory layout without touching the filesystem.
 func Locate() (Paths, error) {
-	dir := os.Getenv(EnvHome)
-	if dir == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return Paths{}, fmt.Errorf("config: no home directory: %w", err)
-		}
-		dir = filepath.Join(base, "keyref")
+	dir, err := localvault.DefaultHome(os.LookupEnv)
+	if err != nil {
+		return Paths{}, fmt.Errorf("config: no home directory: %w", err)
 	}
 	return Paths{
 		Dir:        dir,

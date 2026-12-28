@@ -10,17 +10,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lidessen/keyref/cli/internal/keyring"
+	"github.com/lidessen/keyref/lib/localvault"
 )
 
-func tempStore(t *testing.T) *keyring.DirStore {
+func tempStore(t *testing.T) *localvault.DirStore {
 	t.Helper()
 	base, err := os.MkdirTemp("", "device-test-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(base) })
-	st, err := keyring.NewDirStore(filepath.Join(base, "secrets"))
+	st, err := localvault.NewDirStore(filepath.Join(base, "secrets"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,10 +115,10 @@ func TestDeleteRemovesKeys(t *testing.T) {
 	if err := Delete(st); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Get(Service, UserHPKE); !errors.Is(err, keyring.ErrNotFound) {
+	if _, err := st.Get(Service, UserHPKE); !errors.Is(err, localvault.ErrNotFound) {
 		t.Fatalf("hpke key survived delete: %v", err)
 	}
-	if _, err := st.Get(Service, UserSign); !errors.Is(err, keyring.ErrNotFound) {
+	if _, err := st.Get(Service, UserSign); !errors.Is(err, localvault.ErrNotFound) {
 		t.Fatalf("sign key survived delete: %v", err)
 	}
 	if err := Delete(st); err != nil {
@@ -129,7 +129,7 @@ func TestDeleteRemovesKeys(t *testing.T) {
 func TestLoadDoesNotCreateIdentity(t *testing.T) {
 	base := t.TempDir()
 	ringDir := filepath.Join(base, "missing-ring")
-	ro, err := keyring.OpenDirStoreReadOnly(ringDir)
+	ro, err := localvault.OpenDirStoreReadOnly(ringDir)
 	if err != nil {
 		t.Fatal(err)
 	}

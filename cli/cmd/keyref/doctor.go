@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -15,6 +14,7 @@ import (
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 	"golang.org/x/term"
 )
 
@@ -127,30 +127,25 @@ func doctorSchema(path string, kind source.Kind) (string, string) {
 	return "ok (metadata only; key not verified)", id
 }
 
-func doctorKey(id string) (*bool, string) {
+func doctorKey(path, id string) (*bool, string) {
 	available := false
-	if value, ok := os.LookupEnv("KEYREF_LOCAL_MASTER"); ok {
-		key, err := base64.StdEncoding.Strict().DecodeString(value)
-		available = err == nil && len(key) == 32
-		clear(key)
-		return &available, "KEYREF_LOCAL_MASTER"
+	opts := localvault.Options{Lookup: os.LookupEnv}
+	if _, ok := os.LookupEnv(localvault.EnvMaster); ok {
+		_, err := localvault.KeySource(opts, path)
+		available = err == nil
+		return &available, localvault.EnvMaster
 	}
 	if id == "" {
 		return nil, "unknown (store metadata unavailable)"
 	}
 	keySource := "keyring"
-	if os.Getenv("KEYREF_KEYRING_DIR") != "" {
-		keySource = "KEYREF_KEYRING_DIR"
+	if os.Getenv(localvault.EnvKeyringDir) != "" {
+		keySource = localvault.EnvKeyringDir
 	}
-	ks, err := secretStoreReadOnlyOrError()
-	if err != nil {
-		return &available, keySource
-	}
-	encoded, err := ks.Get("keyref", "local-master-"+id)
+	key, err := localvault.Key(opts, path)
 	if err == nil {
-		key, e := base64.StdEncoding.Strict().DecodeString(encoded)
-		available = e == nil && len(key) == 32
 		clear(key)
+		available = true
 	}
 	return &available, keySource
 }
@@ -209,7 +204,7 @@ func inspectDoctor(p config.Paths, override string) (doctorReport, error) {
 	report.Schema, id = doctorSchema(report.Store, spec.Kind)
 	report.KeySource = "not checked for sync source"
 	if spec.Kind == source.KindLocal {
-		report.KeyAvailable, report.KeySource = doctorKey(id)
+		report.KeyAvailable, report.KeySource = doctorKey(report.Store, id)
 	}
 	return report, nil
 }

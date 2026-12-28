@@ -34,7 +34,8 @@
 | --- | --- | --- | --- | --- |
 | CLI | source 选择、策略检查、直接启动子进程、注入与输出脱敏 | 不写 sync vault；不隔离同用户恶意进程 | [cli](cli/) | 可用 |
 | 本地库 | 离线加密 SQLite、meta、Use/Stat/List | 不承担审批、远程审计或项目身份认证 | [lib/local](lib/local/) | 可用 |
-| 独立 lib | 导出本地库与执行引擎（引擎用自有策略类型，不依赖 CLI internal） | 错误按 §17.7 分类，`Error()` 只出安全文本 | [lib](lib/) | 可用 |
+| 本地库适配 | 默认本地库路径（`sources.json` 严格解析）、keyring/`KEYREF_LOCAL_MASTER` 主密钥、只读策略与安全打开/创建 | 不含 keyring 的 `lib/local` 保持纯存储边界；CLI 复用本包 | [lib/localvault](lib/localvault/) | 可用 |
+| 独立 lib | 导出本地库、本地库适配与执行引擎（引擎用自有策略类型，不依赖 CLI internal） | 错误按 §17.7 分类，`Error()` 只出安全文本 | [lib](lib/) | 可用 |
 | 同步服务 | 保存密文、设备状态、授予与审计信封，检查形状和配额 | 不接触名字、ref 或明文；暂停新增同步协议功能 | [server](server/) | 冻结 |
 | 账号库 | GitHub 登录与独立的 `accountvault` 读写 | 服务器持有库密钥，信任服务器运营方；不属于 paired sync | [server](server/README.md#github-account-vault) | 可选 |
 | 共享协议 | HKDF/AEAD/HPKE、签名誊本与黄金向量 | 不包含 UI 或消费端策略 | [proto](proto/)、[vectors](tools/vectordump/testdata/vectors.json) | 可用 |
@@ -82,7 +83,7 @@
 
 - 最近变化：2026-11-19 移除原生 iOS app 与 Android 采集端，server 冻结；跨语言金向量移至 `tools/vectordump/testdata/`；同日拆出独立 `lib` module（cli 改为依赖它）、补上 `get --reveal` 的控制终端确认、落地 `keyref mcp --vault`（启动选定并固定 source，本地库可走 MCP）与 §17.7 的库错误分类（`lib/local/README.md` 有对照表），五模块 vet/test 与 CLI e2e 全绿。此前 `0047831` 落地 set 值语义和 trim 脱敏；`9eca165` 落地本地 meta 与策略；`acb0aba` 修复 URL userinfo 绕过、旧库迁移/并发和失败输入清零问题。
 - 走偏风险：把 ref 前缀、source 名、命令名提醒误当项目隔离，或把终端脱敏误当所有文件和网络出口的保护。另一个风险是在 owner app 缺位时把 `sync` 或审批说成可供终端用户使用的路径。
-- 组织 / 技术健康：local 与冻结的 sync 边界明确，字节合同集中在 `proto`；独立 lib module 已落地（`lib/local`、`lib/exec`、`lib/secret`、`lib/exitcode`），引擎用自有 `exec.Policy`，`lib` 不依赖 `cli`。
+- 组织 / 技术健康：local 与冻结的 sync 边界明确，字节合同集中在 `proto`；独立 lib module 已落地（`lib/local`、`lib/localvault`、`lib/exec`、`lib/secret`、`lib/exitcode`），引擎用自有 `exec.Policy`，`lib` 不依赖 `cli`，`lib/local` 不依赖 keyring。
 - 债务信号：K1 的本地审计和项目授权不能由现有注入功能替代（两者都需要 §16 之外的设计决定）。
 - 结论：**需关注**。当前最需要守住的是消费端与项目授权边界；凭证注入可用不能被表述成 owner/审批/同步已完成。
 

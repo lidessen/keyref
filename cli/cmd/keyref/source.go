@@ -15,13 +15,12 @@ import (
 	"syscall"
 
 	"github.com/lidessen/keyref/cli/internal/config"
-	"github.com/lidessen/keyref/cli/internal/keyring"
-	"github.com/lidessen/keyref/cli/internal/localvault"
 	"github.com/lidessen/keyref/cli/internal/meta"
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exec"
 	"github.com/lidessen/keyref/lib/exitcode"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/localvault"
 	"github.com/lidessen/keyref/lib/secret"
 	"github.com/lidessen/keyref/proto/remote"
 	"golang.org/x/term"
@@ -45,7 +44,7 @@ func (l *stringList) Set(v string) error {
 // secretStore is the OS keyring, or the directory implementation the
 // tests and e2e runs point at. The MCP layer uses secretStoreOrError:
 // a tool call reports failures as results, never through a panic.
-func secretStore() keyring.SecretStore {
+func secretStore() localvault.SecretStore {
 	ks, err := secretStoreOrError()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "keyref:", err)
@@ -54,18 +53,12 @@ func secretStore() keyring.SecretStore {
 	return ks
 }
 
-func secretStoreOrError() (keyring.SecretStore, error) {
-	if dir := os.Getenv("KEYREF_KEYRING_DIR"); dir != "" {
-		return keyring.NewDirStore(dir)
-	}
-	return keyring.OSKeyring{}, nil
+func secretStoreOrError() (localvault.SecretStore, error) {
+	return localvault.OpenKeyring(localvault.Options{Lookup: os.LookupEnv}, false)
 }
 
-func secretStoreReadOnlyOrError() (keyring.SecretStore, error) {
-	if dir := os.Getenv("KEYREF_KEYRING_DIR"); dir != "" {
-		return keyring.OpenDirStoreReadOnly(dir)
-	}
-	return keyring.OSKeyring{}, nil
+func secretStoreReadOnlyOrError() (localvault.SecretStore, error) {
+	return localvault.OpenKeyring(localvault.Options{Lookup: os.LookupEnv}, true)
 }
 
 // checkPrivateDir reports the reason a vault's directory is unusable.
@@ -129,10 +122,7 @@ func openLocalMode(p config.Paths, spec source.Spec, readOnly bool) (*local.Stor
 	if err := checkPrivateDir(spec.Path); err != nil {
 		return nil, err
 	}
-	if locked(p) {
-		return nil, errLocalLocked
-	}
-	var ks keyring.SecretStore
+	var ks localvault.SecretStore
 	var err error
 	if readOnly {
 		ks, err = secretStoreReadOnlyOrError()
@@ -142,22 +132,20 @@ func openLocalMode(p config.Paths, spec source.Spec, readOnly bool) (*local.Stor
 	if err != nil {
 		return nil, err
 	}
-	key, err := localvault.Key(ks, spec.Path, os.LookupEnv)
-	if err != nil {
-		return nil, err
-	}
-	defer secret.Wipe(key)
+	opts := localvault.Options{Home: p.Dir, VaultPath: spec.Path, Lookup: os.LookupEnv, Keyring: ks}
 	var vault *local.Store
 	if readOnly {
-		vault, err = localvault.OpenReadOnly(spec, key)
+		vault, err = localvault.OpenReadOnly(opts)
 	} else {
-		vault, err = localvault.Open(spec, key)
+		vault, err = localvault.Open(opts)
 	}
 	if err != nil {
 		// The library's classification decides the wording (design
 		// §17.7): an embedder and the CLI say the same thing about the
 		// same failure.
 		switch {
+		case errors.Is(err, localvault.ErrVaultLocked):
+			return nil, errLocalLocked
 		case errors.Is(err, local.ErrInvalidKey):
 			return nil, fmt.Errorf("the master key does not match local source %q", spec.Name)
 		case errors.Is(err, local.ErrStoreNotFound):
@@ -399,7 +387,7 @@ func cmdInit(args []string) int {
 	if err := checkPrivateDir(spec.Path); err != nil {
 		return fatalf(1, "%v", err)
 	}
-	vault, err := localvault.Create(secretStore(), spec, os.LookupEnv)
+	vault, _, err := localvault.Create(localvault.Options{Home: p.Dir, VaultPath: spec.Path, Lookup: os.LookupEnv, Keyring: secretStore()})
 	if err != nil {
 		if errors.Is(err, localvault.ErrKey) || errors.Is(err, localvault.ErrKeyExists) {
 			return fatalf(1, "%v", err)

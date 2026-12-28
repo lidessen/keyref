@@ -97,10 +97,20 @@ The package lives in the standalone `github.com/lidessen/keyref/lib` module and
 must never import `cli/`. This package depends only on
 `github.com/lidessen/keyref/proto` and the pure-Go SQLite driver; the module as
 a whole additionally carries the execution engine's `memguard` and `x/sys`
-(pty), but none of the CLI's keyring, D-Bus, QR or HTTP dependencies.
+(pty) and the optional `lib/localvault` keyring adapter (`go-keyring` and its
+D-Bus/wincred dependencies), but none of the CLI's internal packages, QR or
+HTTP dependencies.
 Applications use `github.com/lidessen/keyref/lib/local` directly
-(`Create` / `Open`); `cli/internal/localvault` resolves the master key from the
-OS keyring or `KEYREF_LOCAL_MASTER`. No other backend ships today. The
+(`Create` / `Open`). Embedders that want the CLI's default local layout can use
+`github.com/lidessen/keyref/lib/localvault` instead: it resolves the data
+directory (`KEYREF_HOME`, else `<UserConfigDir>/keyref`), parses
+`sources.json` strictly, resolves the selected local vault path, fetches the
+master key from `KEYREF_LOCAL_MASTER` or the OS keyring
+(`KEYREF_KEYRING_DIR` for a directory store), enforces the `<home>/locked`
+flag, and creates/opens vaults read-only or writable (`Create`, `Open`,
+`OpenReadOnly`, `UseSecret`, `UseLogin`). Read-only paths use a read-only
+directory keyring and never create directories, files or change permissions.
+The CLI reuses `lib/localvault`. No other backend ships today. The
 repository is public, so no `GOPRIVATE` setting is needed to fetch it; a
 consumer outside this workspace normally pulls it through a `replace` directive
 or a pinned version.

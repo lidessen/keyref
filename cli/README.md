@@ -161,7 +161,7 @@ vault, err := local.Open(path, masterKey) // local.Create makes a new vault
 
 Store failures are distinguishable without parsing messages (design §17.7): `errors.Is` separates a missing vault from an existing one, insecure permissions, a wrong key, an invalid ref or value, a missing entry, a spent write budget and a corrupt vault, while a cancelled `context` comes back unchanged. `Error()` is a fixed, safe text — the underlying cause stays reachable through `Unwrap`. The table is in [lib/local/README.md](../lib/local/README.md).
 
-The CLI reaches the store through `cli/internal/localvault`, which resolves the master key from the OS keyring or `KEYREF_LOCAL_MASTER`, and the engine through adapters in `cli/cmd/keyref`. No other backend ships today: the paired vault is read through the synced path, not through `lib/local`.
+`lib/localvault` is the public adapter for the CLI's default local layout: it resolves the data directory (`KEYREF_HOME`), parses `sources.json` strictly, discovers the local vault path (`ResolvePath`), fetches the master key from `KEYREF_LOCAL_MASTER` or the OS keyring / `KEYREF_KEYRING_DIR` (binding the entry to `local-master-<store id>`), enforces the `<home>/locked` flag, and creates/opens vaults through `Create`, `Open`, `OpenReadOnly`, `UseSecret` and `UseLogin`. Read-only calls never create files or permissions. The CLI reuses this package for its local vault paths and master keys, and reaches the engine through adapters in `cli/cmd/keyref`. No other backend ships today: the paired vault is read through the synced path, not through `lib/local`.
 
 The default server is the official hosted service. `keyref server set https://keys.example.com` or the `KEYREF_SERVER` environment variable points the CLI at a self-hosted one. The pairing QR code carries that origin, and the owner confirms a server change; this pairing path is frozen while the owner app is deferred. Encryption on both sides does not depend on who is running the server.
 
@@ -177,6 +177,7 @@ lib/                      # standalone module for embedding
 ├── exec/                 # policy (including shebang parsing), injection, redaction, pty/reply
 ├── exitcode/             # the exit-code table of design §7.6
 ├── local/                # the offline encrypted store
+├── localvault/           # local vault paths, keyring/KEYREF_LOCAL_MASTER master keys, safe open/create
 └── secret/               # memguard guarded buffers, secret JSON parsing without strings
 
 cli/
@@ -187,9 +188,7 @@ cli/
 ├── internal/config/      # origin configuration (0700 directory)
 ├── internal/decider/     # the optional auto-approval delegate and its mandatory review gate (design v0.8 §14.8)
 ├── internal/device/      # device identity: X25519 HPKE key + signing key
-├── internal/localvault/  # the local master key: OS keyring, KEYREF_LOCAL_MASTER override
 ├── internal/itemcrypt/   # grant unwrap, meta/secret decryption
-├── internal/keyring/     # the SecretStore interface; a go-keyring implementation; a directory implementation for tests
 ├── internal/meta/        # list/get: decrypts only the meta and prints masks
 ├── internal/pair/        # QR code generation, pair/register, pair/status polling
 ├── internal/qr/          # terminal QR rendering
