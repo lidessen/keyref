@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,13 +277,11 @@ func newClient(p config.Paths, st *cache.Store, id *device.Identity) *client.Cli
 }
 
 func locked(p config.Paths) bool {
-	_, err := os.Stat(p.LockFile)
-	if err == nil {
-		return true
+	home := p.Dir
+	if home == "" && p.LockFile != "" {
+		home = filepath.Dir(p.LockFile)
 	}
-	// Fail closed: anything but a clean "flag file missing" keeps the
-	// unwrap paths closed (review 2026-11).
-	return !errors.Is(err, os.ErrNotExist)
+	return localvault.IsLocked(home)
 }
 
 // existingStore opens the paired vault's cache without creating it.
@@ -770,7 +769,7 @@ func collectLocalStatus(p config.Paths, spec source.Spec) (vaultStatus, int) {
 		Path:   spec.Path,
 		Locked: &isLocked,
 	}
-	opts := localvault.Options{Home: p.Dir, Lookup: os.LookupEnv}
+	opts := localvault.Options{Home: p.Dir, LookupEnv: os.LookupEnv}
 	var envErr error
 	if _, present := os.LookupEnv(localvault.EnvMaster); present {
 		_, envErr = localvault.KeySource(opts, spec.Path)

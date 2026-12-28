@@ -129,7 +129,7 @@ func TestOpenDirStoreReadOnlyHasNoSideEffects(t *testing.T) {
 func TestOpenKeyringSelection(t *testing.T) {
 	base := t.TempDir()
 	ringDir := filepath.Join(base, "ring")
-	opts := Options{Lookup: mapLookup(map[string]string{EnvKeyringDir: ringDir})}
+	opts := Options{LookupEnv: mapLookup(map[string]string{EnvKeyringDir: ringDir})}
 	st, err := OpenKeyring(opts, true)
 	if err != nil {
 		t.Fatal(err)
@@ -153,12 +153,12 @@ func TestOpenKeyringSelection(t *testing.T) {
 	}
 
 	fake := newFakeKeyring()
-	got, err := OpenKeyring(Options{Keyring: fake, Lookup: mapLookup(map[string]string{EnvKeyringDir: ringDir})}, true)
+	got, err := OpenKeyring(Options{Keyring: fake, LookupEnv: mapLookup(map[string]string{EnvKeyringDir: ringDir})}, true)
 	if err != nil || got != fake {
 		t.Fatalf("explicit keyring override = %T, %v", got, err)
 	}
 
-	osStore, err := OpenKeyring(Options{Lookup: mapLookup(map[string]string{})}, true)
+	osStore, err := OpenKeyring(Options{LookupEnv: mapLookup(map[string]string{})}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -164,7 +164,7 @@ func TestImportEnvKeyringErrorDoesNotExposePath(t *testing.T) {
 	}
 	vaultPath := filepath.Join(home, "local.db")
 	before, writesBefore := importEnvSnapshot(t, vaultPath)
-	badEnv := localEnv(home, badKeyringDir, masterEnv)
+	badEnv := localEnv(home, badKeyringDir)
 	r := localRun(t, badEnv, "", "import-env", "--vault", "local", "--file", inputPath, "--map", "TOKEN=first")
 	assertProviderValueAbsent(t, value, r.stdout, r.stderr)
 	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "SOURCE_ERROR") || strings.Contains(r.stderr, parent) {

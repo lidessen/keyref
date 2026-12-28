@@ -23,6 +23,9 @@ type fakeKeyring struct {
 	entries map[string]string
 	setErr  error
 	getErr  error
+	// setHook runs at the start of Set, before setErr is returned, so a
+	// test can make the rollback path fail deterministically.
+	setHook func()
 	// anyGet reports every entry as present, so a caller's
 	// never-overwrite guard can be exercised.
 	anyGet bool
@@ -34,6 +37,9 @@ func newFakeKeyring() *fakeKeyring { return &fakeKeyring{entries: map[string]str
 
 func (f *fakeKeyring) Set(service, user, secret string) error {
 	f.sets++
+	if f.setHook != nil {
+		f.setHook()
+	}
 	if f.setErr != nil {
 		return f.setErr
 	}
@@ -265,47 +271,47 @@ func TestResolvePathPrecedence(t *testing.T) {
 	}{
 		{
 			name: "configured default",
-			opts: Options{Home: home, Lookup: noEnv},
+			opts: Options{Home: home, LookupEnv: noEnv},
 			want: Location{Name: "work", Path: workPath, Home: home, Reason: ReasonConfigured},
 		},
 		{
 			name: "environment beats configured default",
-			opts: Options{Home: home, Lookup: mapLookup(map[string]string{EnvVault: "team"})},
+			opts: Options{Home: home, LookupEnv: mapLookup(map[string]string{EnvVault: "team"})},
 			want: Location{Name: "team", Path: filepath.Join(home, "team.db"), Home: home, Reason: ReasonEnv},
 		},
 		{
 			name: "vault option beats environment",
-			opts: Options{Home: home, Vault: "local", Lookup: mapLookup(map[string]string{EnvVault: "team"})},
+			opts: Options{Home: home, Vault: "local", LookupEnv: mapLookup(map[string]string{EnvVault: "team"})},
 			want: Location{Name: LocalName, Path: filepath.Join(home, LocalDBFileName), Home: home, Reason: ReasonVault},
 		},
 		{
 			name: "explicit path beats everything",
-			opts: Options{Home: home, VaultPath: explicit, Vault: "", Lookup: mapLookup(map[string]string{EnvVault: "work"})},
+			opts: Options{Home: home, VaultPath: explicit, Vault: "", LookupEnv: mapLookup(map[string]string{EnvVault: "work"})},
 			want: Location{Path: explicit, Home: home, Reason: ReasonExplicitPath},
 		},
 		{
 			name:    "vault and path are mutually exclusive",
-			opts:    Options{Home: home, Vault: "local", VaultPath: explicit, Lookup: noEnv},
+			opts:    Options{Home: home, Vault: "local", VaultPath: explicit, LookupEnv: noEnv},
 			wantErr: ErrInvalidConfig,
 		},
 		{
 			name:    "relative explicit path",
-			opts:    Options{Home: home, VaultPath: "relative.db", Lookup: noEnv},
+			opts:    Options{Home: home, VaultPath: "relative.db", LookupEnv: noEnv},
 			wantErr: ErrInvalidConfig,
 		},
 		{
 			name:    "unknown vault",
-			opts:    Options{Home: home, Vault: "nope", Lookup: noEnv},
+			opts:    Options{Home: home, Vault: "nope", LookupEnv: noEnv},
 			wantErr: ErrUnknownVault,
 		},
 		{
 			name:    "explicit sync vault",
-			opts:    Options{Home: home, Vault: SyncName, Lookup: noEnv},
+			opts:    Options{Home: home, Vault: SyncName, LookupEnv: noEnv},
 			wantErr: ErrNotLocalVault,
 		},
 		{
 			name:    "environment remote vault",
-			opts:    Options{Home: home, Lookup: mapLookup(map[string]string{EnvVault: RemoteName})},
+			opts:    Options{Home: home, LookupEnv: mapLookup(map[string]string{EnvVault: RemoteName})},
 			wantErr: ErrNotLocalVault,
 		},
 	}
@@ -330,7 +336,7 @@ func TestResolvePathPrecedence(t *testing.T) {
 	// Fresh directory falls back to the built-in local vault without writing.
 	fresh := filepath.Join(t.TempDir(), "fresh-home")
 	before := snapshotDir(t, fresh)
-	loc, err := ResolvePath(Options{Home: fresh, Lookup: noEnv})
+	loc, err := ResolvePath(Options{Home: fresh, LookupEnv: noEnv})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,14 +348,14 @@ func TestResolvePathPrecedence(t *testing.T) {
 	// A saved sync default fails as a non-local vault.
 	syncHome := newPrivateDir(t)
 	writeSources(t, syncHome, `{"default":"sync"}`)
-	if _, err := ResolvePath(Options{Home: syncHome, Lookup: noEnv}); !errors.Is(err, ErrNotLocalVault) {
+	if _, err := ResolvePath(Options{Home: syncHome, LookupEnv: noEnv}); !errors.Is(err, ErrNotLocalVault) {
 		t.Fatalf("sync default = %v, want ErrNotLocalVault", err)
 	}
 
 	// Resolution never mutates an existing configuration.
 	before = snapshotDir(t, home)
 	for i := 0; i < 2; i++ {
-		if _, err := ResolvePath(Options{Home: home, Lookup: noEnv}); err != nil {
+		if _, err := ResolvePath(Options{Home: home, LookupEnv: noEnv}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -396,6 +402,11 @@ func TestLoadSourcesStrict(t *testing.T) {
 		{"invalid name", `{"sources":{"BadName":{"kind":"local","path":"/tmp/x.db"}}}`, false, false},
 		{"corrupt JSON", `{not json`, false, false},
 		{"trailing content", `{"default":"local"}{}`, false, false},
+		{"top-level null", `null`, false, false},
+		{"top-level array", `[]`, false, false},
+		{"top-level string", `"local"`, false, false},
+		{"top-level number", `123`, false, false},
+		{"empty file", ``, false, false},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
@@ -414,11 +425,46 @@ func TestLoadSourcesStrict(t *testing.T) {
 	}
 }
 
+func TestLoadSourcesErrorsDoNotEchoConfigValues(t *testing.T) {
+	home := newPrivateDir(t)
+	cases := []struct {
+		name   string
+		body   string
+		marker string
+	}{
+		{"invalid kind", `{"sources":{"x":{"kind":"synth-secret-kind-marker","path":"/tmp/x.db"}}}`, "synth-secret-kind-marker"},
+		{"unknown default", `{"default":"synth-secret-default-marker"}`, "synth-secret-default-marker"},
+		{"built-in override", `{"sources":{"local":{"kind":"local","path":"/tmp/x.db"}}}`, ""},
+		{"invalid source name", `{"sources":{"SynthSecretNameMarker":{"kind":"local","path":"/tmp/x.db"}}}`, "SynthSecretNameMarker"},
+		{"relative path", `{"sources":{"synthname":{"kind":"local","path":"synth-secret-path-marker.db"}}}`, "synth-secret-path-marker"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writeSources(t, home, tc.body)
+			_, err := LoadSources(home)
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("LoadSources = %v, want ErrInvalidConfig", err)
+			}
+			if tc.marker != "" && strings.Contains(err.Error(), tc.marker) {
+				t.Fatalf("error echoed raw configuration value %q: %q", tc.marker, err.Error())
+			}
+		})
+	}
+
+	// A top-level null must not silently select the built-in local vault.
+	writeSources(t, home, `null`)
+	before := snapshotDir(t, home)
+	if _, err := ResolvePath(Options{Home: home, LookupEnv: noEnv}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("top-level null = %v, want ErrInvalidConfig", err)
+	}
+	assertSnapshotEqual(t, "top-level null", before, snapshotDir(t, home))
+}
+
 func TestResolvePathCorruptSourcesFailsClosed(t *testing.T) {
 	home := newPrivateDir(t)
 	writeSources(t, home, `{"default":"local","secret":"synthetic-marker"`)
 	before := snapshotDir(t, home)
-	_, err := ResolvePath(Options{Home: home, Lookup: noEnv})
+	_, err := ResolvePath(Options{Home: home, LookupEnv: noEnv})
 	if !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("corrupt sources = %v, want ErrInvalidConfig", err)
 	}
@@ -432,7 +478,7 @@ func TestResolvePathCorruptSourcesFailsClosed(t *testing.T) {
 
 	// An explicit path does not consult sources.json at all.
 	explicit := filepath.Join(t.TempDir(), "vault.db")
-	loc, err := ResolvePath(Options{Home: home, VaultPath: explicit, Lookup: noEnv})
+	loc, err := ResolvePath(Options{Home: home, VaultPath: explicit, LookupEnv: noEnv})
 	if err != nil || loc.Path != explicit {
 		t.Fatalf("explicit path over corrupt sources = %+v, %v", loc, err)
 	}
@@ -450,7 +496,7 @@ func TestKeyEnvironmentPrecedenceAndFailClosed(t *testing.T) {
 	// A different keyring key proves the environment completely wins.
 	ks.entries[keyringService+"/"+keyringPrefix+id] = base64.StdEncoding.EncodeToString(randomKey(t))
 
-	opts := Options{Home: dir, Lookup: masterLookup(envEncoded), Keyring: ks}
+	opts := Options{Home: dir, LookupEnv: masterLookup(envEncoded), Keyring: ks}
 	got, err := Key(opts, path)
 	if err != nil {
 		t.Fatal(err)
@@ -482,7 +528,7 @@ func TestKeyEnvironmentPrecedenceAndFailClosed(t *testing.T) {
 		base64.StdEncoding.EncodeToString(make([]byte, 32)) + "\n",
 	}
 	for _, bad := range badKeys {
-		badOpts := Options{Home: dir, Lookup: masterLookup(bad), Keyring: ksValid}
+		badOpts := Options{Home: dir, LookupEnv: masterLookup(bad), Keyring: ksValid}
 		_, err := Key(badOpts, path)
 		if !errors.Is(err, ErrKey) {
 			t.Fatalf("malformed key %q: %v, want ErrKey", bad, err)
@@ -500,7 +546,7 @@ func TestKeyEnvironmentPrecedenceAndFailClosed(t *testing.T) {
 
 	// Keyring fallback uses service "keyref" and user "local-master-<store id>".
 	ks.entries[keyringService+"/"+keyringPrefix+id] = base64.StdEncoding.EncodeToString(key)
-	keyringOpts := Options{Home: dir, Lookup: noEnv, Keyring: ks}
+	keyringOpts := Options{Home: dir, LookupEnv: noEnv, Keyring: ks}
 	got, err = Key(keyringOpts, path)
 	if err != nil {
 		t.Fatal(err)
@@ -522,10 +568,10 @@ func TestKeyEnvironmentPrecedenceAndFailClosed(t *testing.T) {
 	}
 
 	// Missing key and missing vault are distinct through errors.Is.
-	if _, err := Key(Options{Home: dir, Lookup: noEnv, Keyring: newFakeKeyring()}, path); !errors.Is(err, ErrKey) {
+	if _, err := Key(Options{Home: dir, LookupEnv: noEnv, Keyring: newFakeKeyring()}, path); !errors.Is(err, ErrKey) {
 		t.Fatalf("missing key = %v", err)
 	}
-	if _, err := KeySource(Options{Home: dir, Lookup: noEnv, Keyring: newFakeKeyring()}, path); !errors.Is(err, ErrKey) {
+	if _, err := KeySource(Options{Home: dir, LookupEnv: noEnv, Keyring: newFakeKeyring()}, path); !errors.Is(err, ErrKey) {
 		t.Fatalf("missing key source = %v", err)
 	}
 	missing := filepath.Join(dir, "missing.db")
@@ -540,12 +586,114 @@ func TestKeyEnvironmentPrecedenceAndFailClosed(t *testing.T) {
 	malformed := base64.StdEncoding.EncodeToString([]byte("short"))
 	ksBad := newFakeKeyring()
 	ksBad.entries[keyringService+"/"+keyringPrefix+id] = malformed
-	_, err = Key(Options{Home: dir, Lookup: noEnv, Keyring: ksBad}, path)
+	_, err = Key(Options{Home: dir, LookupEnv: noEnv, Keyring: ksBad}, path)
 	if !errors.Is(err, ErrKey) {
 		t.Fatalf("malformed keyring entry = %v, want ErrKey", err)
 	}
 	if strings.Contains(err.Error(), malformed) {
 		t.Fatalf("Key leaked the keyring value: %q", err.Error())
+	}
+}
+
+func TestEnvironmentKeyPrecedesKeyringAcrossAPIs(t *testing.T) {
+	base := newPrivateDir(t)
+	home := newPrivateDir(t)
+	path := filepath.Join(home, "vault.db")
+	key := randomKey(t)
+	encoded := base64.StdEncoding.EncodeToString(key)
+	createVaultAt(t, path, key)
+	st, err := local.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secretValue = "synthetic-env-precedence-secret"
+	if _, err := st.Put(context.Background(), "tok", []byte(secretValue), local.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	parentFile := filepath.Join(base, "ring-parent")
+	if err := os.WriteFile(parentFile, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unusableRing := filepath.Join(parentFile, "ring")
+	missingRing := filepath.Join(base, "missing-ring")
+
+	for _, tc := range []struct {
+		name string
+		ring string
+	}{
+		{"unusable keyring dir", unusableRing},
+		{"missing keyring dir", missingRing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{
+				Home:      home,
+				VaultPath: path,
+				LookupEnv: mapLookup(map[string]string{EnvMaster: encoded, EnvKeyringDir: tc.ring}),
+			}
+			got, err := Key(opts, path)
+			if err != nil || !bytes.Equal(got, key) {
+				t.Fatalf("Key = %x, %v", got, err)
+			}
+			wipeKey(got)
+			if src, err := KeySource(opts, path); err != nil || src != EnvMaster {
+				t.Fatalf("KeySource = %q, %v", src, err)
+			}
+			ro, err := OpenReadOnly(opts)
+			if err != nil {
+				t.Fatalf("OpenReadOnly: %v", err)
+			}
+			if err := ro.Close(); err != nil {
+				t.Fatal(err)
+			}
+			rw, err := Open(opts)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if _, err := rw.Put(context.Background(), "written", []byte("fresh"), local.PutOptions{}); err != nil {
+				rw.Close()
+				t.Fatalf("Open write: %v", err)
+			}
+			if err := rw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			seen := false
+			if err := UseSecret(context.Background(), opts, "tok", func(value []byte) error {
+				seen = string(value) == secretValue
+				return nil
+			}); err != nil || !seen {
+				t.Fatalf("UseSecret seen=%v err=%v", seen, err)
+			}
+			if _, err := os.Lstat(tc.ring); err == nil {
+				t.Fatalf("API created keyring dir %s", tc.ring)
+			}
+
+			// Malformed environment values fail closed before any keyring
+			// access is attempted.
+			badOpts := Options{
+				Home:      home,
+				VaultPath: path,
+				LookupEnv: mapLookup(map[string]string{EnvMaster: "", EnvKeyringDir: tc.ring}),
+			}
+			if _, err := Key(badOpts, path); !errors.Is(err, ErrKey) {
+				t.Fatalf("malformed Key = %v, want ErrKey", err)
+			}
+			if _, err := KeySource(badOpts, path); !errors.Is(err, ErrInvalidEnvKey) {
+				t.Fatalf("malformed KeySource = %v, want ErrInvalidEnvKey", err)
+			}
+			if _, err := OpenReadOnly(badOpts); !errors.Is(err, ErrKey) {
+				t.Fatalf("malformed OpenReadOnly = %v, want ErrKey", err)
+			}
+			if _, err := Open(badOpts); !errors.Is(err, ErrKey) {
+				t.Fatalf("malformed Open = %v, want ErrKey", err)
+			}
+		})
+	}
+	if data, err := os.ReadFile(parentFile); err != nil || string(data) != "unchanged" {
+		t.Fatalf("keyring parent modified: %q %v", data, err)
 	}
 }
 
@@ -569,7 +717,7 @@ func TestLockFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	opts := Options{Home: home, VaultPath: path, Lookup: masterLookup(encoded)}
+	opts := Options{Home: home, VaultPath: path, LookupEnv: masterLookup(encoded)}
 	if _, err := OpenReadOnly(opts); !errors.Is(err, ErrVaultLocked) {
 		t.Fatalf("locked OpenReadOnly = %v, want ErrVaultLocked", err)
 	}
@@ -605,9 +753,78 @@ func TestLockFailsClosed(t *testing.T) {
 	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	badHome := Options{Home: notDir, VaultPath: path, Lookup: masterLookup(encoded)}
+	badHome := Options{Home: notDir, VaultPath: path, LookupEnv: masterLookup(encoded)}
 	if _, err := OpenReadOnly(badHome); !errors.Is(err, ErrVaultLocked) {
 		t.Fatalf("lock stat error = %v, want ErrVaultLocked", err)
+	}
+	if !IsLocked(notDir) {
+		t.Fatal("IsLocked must fail closed on a non-ErrNotExist stat error")
+	}
+	if IsLocked(filepath.Join(t.TempDir(), "missing-home")) {
+		t.Fatal("IsLocked reported a missing directory as locked")
+	}
+}
+
+func TestLockRejectsDanglingSymlinkAndPrecedesKeyring(t *testing.T) {
+	home := newPrivateDir(t)
+	path := filepath.Join(home, "vault.db")
+	key := randomKey(t)
+	createVaultAt(t, path, key)
+	lock := filepath.Join(home, LockFileName)
+	if err := os.Symlink(filepath.Join(home, "missing-lock-target"), lock); err != nil {
+		t.Fatal(err)
+	}
+	if !IsLocked(home) {
+		t.Fatal("dangling lock symlink was not reported as locked")
+	}
+	encoded := base64.StdEncoding.EncodeToString(key)
+	if _, err := OpenReadOnly(Options{Home: home, VaultPath: path, LookupEnv: masterLookup(encoded)}); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("dangling symlink OpenReadOnly = %v, want ErrVaultLocked", err)
+	}
+	if _, err := Open(Options{Home: home, VaultPath: path, LookupEnv: masterLookup(encoded)}); !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("dangling symlink Open = %v, want ErrVaultLocked", err)
+	}
+
+	// Even with no environment key and an unusable or missing keyring
+	// directory, the lock check wins and touches no keyring filesystem.
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := newPrivateDir(t)
+	parentFile := filepath.Join(base, "ring-parent")
+	if err := os.WriteFile(parentFile, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unusableRing := filepath.Join(parentFile, "ring")
+	missingRing := filepath.Join(base, "missing-ring")
+	for _, tc := range []struct {
+		name string
+		ring string
+	}{
+		{"unusable keyring dir", unusableRing},
+		{"missing keyring dir", missingRing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{Home: home, VaultPath: path, LookupEnv: mapLookup(map[string]string{EnvKeyringDir: tc.ring})}
+			if _, err := OpenReadOnly(opts); !errors.Is(err, ErrVaultLocked) {
+				t.Fatalf("locked read-only = %v, want ErrVaultLocked", err)
+			}
+			if _, err := Open(opts); !errors.Is(err, ErrVaultLocked) {
+				t.Fatalf("locked writable = %v, want ErrVaultLocked", err)
+			}
+			if err := UseSecret(context.Background(), opts, "tok", func([]byte) error { return nil }); !errors.Is(err, ErrVaultLocked) {
+				t.Fatalf("locked UseSecret = %v, want ErrVaultLocked", err)
+			}
+			if _, err := os.Lstat(tc.ring); err == nil {
+				t.Fatalf("locked command created keyring dir %s", tc.ring)
+			}
+		})
+	}
+	if data, err := os.ReadFile(parentFile); err != nil || string(data) != "unchanged" {
+		t.Fatalf("locked command modified keyring parent: %q %v", data, err)
 	}
 }
 
@@ -634,7 +851,7 @@ func TestOpenReadOnlyUseSecretUseLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	opts := Options{Home: home, VaultPath: path, Lookup: masterLookup(encoded)}
+	opts := Options{Home: home, VaultPath: path, LookupEnv: masterLookup(encoded)}
 	before := snapshotDir(t, home)
 
 	vault, err := OpenReadOnly(opts)
@@ -693,11 +910,11 @@ func TestOpenReadOnlyUseSecretUseLogin(t *testing.T) {
 
 	// Error classification preserves local.Err* sentinels.
 	missing := filepath.Join(home, "missing.db")
-	if _, err := OpenReadOnly(Options{Home: home, VaultPath: missing, Lookup: masterLookup(encoded)}); !errors.Is(err, local.ErrStoreNotFound) {
+	if _, err := OpenReadOnly(Options{Home: home, VaultPath: missing, LookupEnv: masterLookup(encoded)}); !errors.Is(err, local.ErrStoreNotFound) {
 		t.Fatalf("missing vault open = %v, want local.ErrStoreNotFound", err)
 	}
 	wrongEnv := base64.StdEncoding.EncodeToString(randomKey(t))
-	if _, err := OpenReadOnly(Options{Home: home, VaultPath: path, Lookup: masterLookup(wrongEnv)}); !errors.Is(err, local.ErrInvalidKey) {
+	if _, err := OpenReadOnly(Options{Home: home, VaultPath: path, LookupEnv: masterLookup(wrongEnv)}); !errors.Is(err, local.ErrInvalidKey) {
 		t.Fatalf("wrong key open = %v, want local.ErrInvalidKey", err)
 	} else if strings.Contains(err.Error(), wrongEnv) {
 		t.Fatalf("wrong-key error leaked the environment key: %q", err.Error())
@@ -751,7 +968,7 @@ func TestReadOnlyKeyringDirHasNoSideEffects(t *testing.T) {
 	if err := os.Chmod(ringDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	opts := Options{Home: home, VaultPath: path, Lookup: mapLookup(map[string]string{EnvKeyringDir: ringDir})}
+	opts := Options{Home: home, VaultPath: path, LookupEnv: mapLookup(map[string]string{EnvKeyringDir: ringDir})}
 
 	beforeHome := snapshotDir(t, home)
 	beforeRing := snapshotDir(t, ringDir)
@@ -770,7 +987,7 @@ func TestReadOnlyKeyringDirHasNoSideEffects(t *testing.T) {
 
 	// A missing KEYREF_KEYRING_DIR is never created by read-only lookups.
 	missingRing := filepath.Join(base, "missing-ring")
-	missingOpts := Options{Home: home, VaultPath: path, Lookup: mapLookup(map[string]string{EnvKeyringDir: missingRing})}
+	missingOpts := Options{Home: home, VaultPath: path, LookupEnv: mapLookup(map[string]string{EnvKeyringDir: missingRing})}
 	if _, err := OpenReadOnly(missingOpts); !errors.Is(err, ErrKey) {
 		t.Fatalf("missing keyring dir = %v, want ErrKey", err)
 	}
@@ -786,7 +1003,7 @@ func TestCreateLifecycle(t *testing.T) {
 	t.Run("default local path and keyring binding", func(t *testing.T) {
 		home := newPrivateDir(t)
 		ks := newFakeKeyring()
-		opts := Options{Home: home, Lookup: noEnv, Keyring: ks}
+		opts := Options{Home: home, LookupEnv: noEnv, Keyring: ks}
 		vault, loc, err := Create(opts)
 		if err != nil {
 			t.Fatal(err)
@@ -831,7 +1048,7 @@ func TestCreateLifecycle(t *testing.T) {
 		home := newPrivateDir(t)
 		encoded, want := encodedKey(t)
 		ks := newFakeKeyring()
-		opts := Options{Home: home, Lookup: masterLookup(encoded), Keyring: ks}
+		opts := Options{Home: home, LookupEnv: masterLookup(encoded), Keyring: ks}
 		vault, loc, err := Create(opts)
 		if err != nil {
 			t.Fatal(err)
@@ -849,10 +1066,57 @@ func TestCreateLifecycle(t *testing.T) {
 		wipeKey(got)
 	})
 
+	t.Run("environment key never opens the keyring", func(t *testing.T) {
+		base := newPrivateDir(t)
+		parentFile := filepath.Join(base, "ring-parent")
+		if err := os.WriteFile(parentFile, []byte("unchanged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		unusableRing := filepath.Join(parentFile, "ring")
+		missingRing := filepath.Join(base, "missing-ring")
+		for _, tc := range []struct {
+			name string
+			ring string
+		}{
+			{"unusable keyring dir", unusableRing},
+			{"missing keyring dir", missingRing},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := newPrivateDir(t)
+				encoded, want := encodedKey(t)
+				opts := Options{
+					Home:      home,
+					LookupEnv: mapLookup(map[string]string{EnvMaster: encoded, EnvKeyringDir: tc.ring}),
+				}
+				vault, loc, err := Create(opts)
+				if err != nil {
+					t.Fatalf("Create with environment key = %v", err)
+				}
+				if err := vault.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(loc.Path); err != nil {
+					t.Fatalf("vault file missing: %v", err)
+				}
+				got, err := Key(opts, loc.Path)
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("Key after Create = %x, %v", got, err)
+				}
+				wipeKey(got)
+				if _, err := os.Lstat(tc.ring); err == nil {
+					t.Fatalf("Create with environment key touched keyring dir %s", tc.ring)
+				}
+			})
+		}
+		if data, err := os.ReadFile(parentFile); err != nil || string(data) != "unchanged" {
+			t.Fatalf("keyring parent modified: %q %v", data, err)
+		}
+	})
+
 	t.Run("malformed environment key fails before creating a file", func(t *testing.T) {
 		home := newPrivateDir(t)
 		ks := newFakeKeyring()
-		opts := Options{Home: home, Lookup: masterLookup("not-base64"), Keyring: ks}
+		opts := Options{Home: home, LookupEnv: masterLookup("not-base64"), Keyring: ks}
 		if _, _, err := Create(opts); !errors.Is(err, ErrKey) {
 			t.Fatalf("create with malformed key = %v, want ErrKey", err)
 		}
@@ -868,10 +1132,13 @@ func TestCreateLifecycle(t *testing.T) {
 		home := newPrivateDir(t)
 		ks := newFakeKeyring()
 		ks.setErr = errors.New("synthetic-keyring-secret-failure")
-		opts := Options{Home: home, Lookup: noEnv, Keyring: ks}
+		opts := Options{Home: home, LookupEnv: noEnv, Keyring: ks}
 		_, _, err := Create(opts)
 		if !errors.Is(err, ErrKey) {
 			t.Fatalf("keyring failure = %v, want ErrKey", err)
+		}
+		if errors.Is(err, ErrRollbackFailed) {
+			t.Fatalf("successful rollback reported ErrRollbackFailed: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(home, LocalDBFileName)); !os.IsNotExist(err) {
 			t.Fatalf("the vault file survived a failed keyring write: %v", err)
@@ -887,7 +1154,7 @@ func TestCreateLifecycle(t *testing.T) {
 		if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		opts := Options{Home: home, Lookup: mapLookup(map[string]string{EnvKeyringDir: notDir})}
+		opts := Options{Home: home, LookupEnv: mapLookup(map[string]string{EnvKeyringDir: notDir})}
 		if _, _, err := Create(opts); !errors.Is(err, ErrKey) {
 			t.Fatalf("keyring open failure = %v, want ErrKey", err)
 		}
@@ -900,7 +1167,7 @@ func TestCreateLifecycle(t *testing.T) {
 		home := newPrivateDir(t)
 		ks := newFakeKeyring()
 		ks.anyGet = true
-		opts := Options{Home: home, Lookup: noEnv, Keyring: ks}
+		opts := Options{Home: home, LookupEnv: noEnv, Keyring: ks}
 		if _, _, err := Create(opts); !errors.Is(err, ErrKeyExists) {
 			t.Fatalf("an existing entry was replaced: %v", err)
 		}
@@ -912,6 +1179,34 @@ func TestCreateLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("rollback failure is surfaced safely", func(t *testing.T) {
+		home := newPrivateDir(t)
+		ks := newFakeKeyring()
+		ks.setHook = func() {
+			// Removing the new vault needs directory write permission.
+			_ = os.Chmod(home, 0o500)
+		}
+		ks.setErr = errors.New("synthetic-keyring-secret-failure")
+		t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+		opts := Options{Home: home, LookupEnv: noEnv, Keyring: ks}
+		_, _, err := Create(opts)
+		if !errors.Is(err, ErrKey) {
+			t.Fatalf("rollback failure = %v, want ErrKey", err)
+		}
+		if !errors.Is(err, ErrRollbackFailed) {
+			t.Fatalf("rollback failure = %v, want ErrRollbackFailed", err)
+		}
+		if !strings.Contains(err.Error(), "rollback") {
+			t.Fatalf("rollback failure lacks a rollback note: %q", err.Error())
+		}
+		if strings.Contains(err.Error(), "synthetic-keyring-secret-failure") {
+			t.Fatalf("rollback error printed the keyring cause: %q", err.Error())
+		}
+		if _, statErr := os.Stat(filepath.Join(home, LocalDBFileName)); statErr != nil {
+			t.Fatalf("rollback failure should leave the vault for inspection: %v", statErr)
+		}
+	})
+
 	t.Run("existing vault file is never overwritten", func(t *testing.T) {
 		home := newPrivateDir(t)
 		path := filepath.Join(home, LocalDBFileName)
@@ -919,7 +1214,7 @@ func TestCreateLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		ks := newFakeKeyring()
-		opts := Options{Home: home, Lookup: noEnv, Keyring: ks}
+		opts := Options{Home: home, LookupEnv: noEnv, Keyring: ks}
 		if _, _, err := Create(opts); !errors.Is(err, local.ErrStoreExists) {
 			t.Fatalf("existing file = %v, want local.ErrStoreExists", err)
 		}
@@ -936,7 +1231,7 @@ func TestCreateLifecycle(t *testing.T) {
 		dir := newPrivateDir(t)
 		path := filepath.Join(dir, "custom.db")
 		ks := newFakeKeyring()
-		opts := Options{Home: dir, VaultPath: path, Lookup: noEnv, Keyring: ks}
+		opts := Options{Home: dir, VaultPath: path, LookupEnv: noEnv, Keyring: ks}
 		vault, loc, err := Create(opts)
 		if err != nil {
 			t.Fatal(err)
@@ -950,7 +1245,7 @@ func TestCreateLifecycle(t *testing.T) {
 		if _, err := CreateAt(opts, Location{Path: "relative.db"}); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("relative CreateAt = %v, want ErrInvalidConfig", err)
 		}
-		if _, _, err := Create(Options{Home: dir, Vault: "local", VaultPath: path, Lookup: noEnv}); !errors.Is(err, ErrInvalidConfig) {
+		if _, _, err := Create(Options{Home: dir, Vault: "local", VaultPath: path, LookupEnv: noEnv}); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("conflicting Create options = %v, want ErrInvalidConfig", err)
 		}
 	})
@@ -965,7 +1260,7 @@ func TestErrorsDoNotLeakSecrets(t *testing.T) {
 
 	// Malformed environment value.
 	bad := "synthetic-not-base64-marker" + strings.Repeat("!", 10)
-	_, err := Key(Options{Home: home, Lookup: masterLookup(bad)}, path)
+	_, err := Key(Options{Home: home, LookupEnv: masterLookup(bad)}, path)
 	if err == nil || strings.Contains(err.Error(), bad) {
 		t.Fatalf("Key leaked or accepted the raw environment value: %v", err)
 	}
@@ -973,7 +1268,7 @@ func TestErrorsDoNotLeakSecrets(t *testing.T) {
 	// Corrupt sources.json content stays out of the message.
 	marker := "synthetic-sources-marker"
 	writeSources(t, home, `{"default":"local","`+marker+`":`)
-	_, err = ResolvePath(Options{Home: home, Lookup: noEnv})
+	_, err = ResolvePath(Options{Home: home, LookupEnv: noEnv})
 	if err == nil || strings.Contains(err.Error(), marker) {
 		t.Fatalf("ResolvePath leaked raw JSON: %v", err)
 	}
@@ -984,7 +1279,7 @@ func TestErrorsDoNotLeakSecrets(t *testing.T) {
 	// Keyring failure cause stays reachable but is not printed.
 	ks := newFakeKeyring()
 	ks.setErr = errors.New("synthetic-keyring-cause-marker")
-	_, _, err = Create(Options{Home: newPrivateDir(t), Lookup: noEnv, Keyring: ks})
+	_, _, err = Create(Options{Home: newPrivateDir(t), LookupEnv: noEnv, Keyring: ks})
 	if !errors.Is(err, ErrKey) {
 		t.Fatalf("keyring failure = %v, want ErrKey", err)
 	}
@@ -994,12 +1289,12 @@ func TestErrorsDoNotLeakSecrets(t *testing.T) {
 
 	// Wrong-key open never echoes the environment key.
 	wrong := base64.StdEncoding.EncodeToString(randomKey(t))
-	_, err = OpenReadOnly(Options{Home: home, VaultPath: path, Lookup: masterLookup(wrong)})
+	_, err = OpenReadOnly(Options{Home: home, VaultPath: path, LookupEnv: masterLookup(wrong)})
 	if err == nil || strings.Contains(err.Error(), wrong) {
 		t.Fatalf("open error leaked the key: %v", err)
 	}
 	// The valid key is never present in any error either.
-	if _, err := Key(Options{Home: home, Lookup: masterLookup(encoded), Keyring: newFakeKeyring()}, path); err != nil && strings.Contains(err.Error(), encoded) {
+	if _, err := Key(Options{Home: home, LookupEnv: masterLookup(encoded), Keyring: newFakeKeyring()}, path); err != nil && strings.Contains(err.Error(), encoded) {
 		t.Fatalf("Key error leaked the valid key: %q", err.Error())
 	}
 }

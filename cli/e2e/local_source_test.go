@@ -389,7 +389,7 @@ func TestLocalSourceWithAnEnvironmentKey(t *testing.T) {
 		t.Fatalf("get --reveal = %q (exit %d): %s", reveal.stdout, reveal.code, reveal.stderr)
 	}
 	entries, err := os.ReadDir(keyringDir)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if len(entries) != 0 {

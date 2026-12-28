@@ -54,11 +54,11 @@ func secretStore() localvault.SecretStore {
 }
 
 func secretStoreOrError() (localvault.SecretStore, error) {
-	return localvault.OpenKeyring(localvault.Options{Lookup: os.LookupEnv}, false)
+	return localvault.OpenKeyring(localvault.Options{LookupEnv: os.LookupEnv}, false)
 }
 
 func secretStoreReadOnlyOrError() (localvault.SecretStore, error) {
-	return localvault.OpenKeyring(localvault.Options{Lookup: os.LookupEnv}, true)
+	return localvault.OpenKeyring(localvault.Options{LookupEnv: os.LookupEnv}, true)
 }
 
 // checkPrivateDir reports the reason a vault's directory is unusable.
@@ -122,18 +122,9 @@ func openLocalMode(p config.Paths, spec source.Spec, readOnly bool) (*local.Stor
 	if err := checkPrivateDir(spec.Path); err != nil {
 		return nil, err
 	}
-	var ks localvault.SecretStore
-	var err error
-	if readOnly {
-		ks, err = secretStoreReadOnlyOrError()
-	} else {
-		ks, err = secretStoreOrError()
-	}
-	if err != nil {
-		return nil, err
-	}
-	opts := localvault.Options{Home: p.Dir, VaultPath: spec.Path, Lookup: os.LookupEnv, Keyring: ks}
+	opts := localvault.Options{Home: p.Dir, VaultPath: spec.Path, LookupEnv: os.LookupEnv}
 	var vault *local.Store
+	var err error
 	if readOnly {
 		vault, err = localvault.OpenReadOnly(opts)
 	} else {
@@ -387,7 +378,7 @@ func cmdInit(args []string) int {
 	if err := checkPrivateDir(spec.Path); err != nil {
 		return fatalf(1, "%v", err)
 	}
-	vault, _, err := localvault.Create(localvault.Options{Home: p.Dir, VaultPath: spec.Path, Lookup: os.LookupEnv, Keyring: secretStore()})
+	vault, _, err := localvault.Create(localvault.Options{Home: p.Dir, VaultPath: spec.Path, LookupEnv: os.LookupEnv})
 	if err != nil {
 		if errors.Is(err, localvault.ErrKey) || errors.Is(err, localvault.ErrKeyExists) {
 			return fatalf(1, "%v", err)

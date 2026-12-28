@@ -69,6 +69,9 @@ var (
 	// ErrKeyExists means the keyring already holds a key for the vault's
 	// store id. Create never replaces an existing entry.
 	ErrKeyExists = errors.New("a master key already exists for this vault")
+	// ErrRollbackFailed reports that vault creation failed and removing the
+	// newly created vault file or closing the new store also failed.
+	ErrRollbackFailed = errors.New("new local vault rollback failed")
 )
 
 // safeError exposes fixed message text while keeping the sentinels and
@@ -108,8 +111,8 @@ func errf(msg string, cause error, sentinels ...error) error {
 // Options selects a vault and configures environment and keyring lookups.
 // The zero value uses os.LookupEnv, the OS keyring and the default home.
 type Options struct {
-	// Lookup reads environment variables; nil uses os.LookupEnv.
-	Lookup func(string) (string, bool)
+	// LookupEnv reads environment variables; nil uses os.LookupEnv.
+	LookupEnv func(string) (string, bool)
 	// Keyring overrides the store selected by KEYREF_KEYRING_DIR. A caller
 	// that supplies one is responsible for its read-only behaviour.
 	Keyring SecretStore
@@ -128,8 +131,8 @@ type Options struct {
 }
 
 func (o Options) lookup() func(string) (string, bool) {
-	if o.Lookup != nil {
-		return o.Lookup
+	if o.LookupEnv != nil {
+		return o.LookupEnv
 	}
 	return os.LookupEnv
 }
@@ -225,7 +228,7 @@ func ResolvePath(opts Options) (Location, error) {
 	}
 	entry, ok := sources.Entries[name]
 	if !ok {
-		return Location{}, errf(fmt.Sprintf("unknown vault %q", name), nil, ErrUnknownVault)
+		return Location{}, errf("unknown vault", nil, ErrUnknownVault)
 	}
 	return localLocation(home, name, entry, reason)
 }
@@ -237,10 +240,10 @@ func envValue(lookup func(string) (string, bool), key string) string {
 
 func localLocation(home, name string, entry Entry, reason Reason) (Location, error) {
 	if entry.Kind != KindLocal {
-		return Location{}, errf(fmt.Sprintf("vault %q is not a local vault", name), nil, ErrNotLocalVault)
+		return Location{}, errf("selected vault is not a local vault", nil, ErrNotLocalVault)
 	}
 	if entry.Path == "" || !filepath.IsAbs(entry.Path) {
-		return Location{}, errf(fmt.Sprintf("vault %q has no usable local path", name), nil, ErrInvalidConfig)
+		return Location{}, errf("local vault has no usable path", nil, ErrInvalidConfig)
 	}
 	return Location{Name: name, Path: entry.Path, Home: home, Reason: reason}, nil
 }
@@ -252,7 +255,7 @@ func localLocation(home, name string, entry Entry, reason Reason) (Location, err
 //
 // When the environment does not provide a key, Key reads the vault's store
 // id and fetches service "keyref", user "local-master-<store id>" from the
-// keyring. Lookup is strictly read-only.
+// keyring. Keyring lookup is strictly read-only.
 func Key(opts Options, vaultPath string) ([]byte, error) {
 	lookup := opts.lookup()
 	if encoded, present := lookup(EnvMaster); present {
@@ -288,7 +291,7 @@ func Key(opts Options, vaultPath string) ([]byte, error) {
 // without returning any key material: EnvMaster when the environment
 // provides a valid key, "keyring" when the keyring holds the vault's
 // entry, ErrKey when neither does. A malformed override returns
-// ErrInvalidEnvKey. Lookup is strictly read-only.
+// ErrInvalidEnvKey. Keyring lookup is strictly read-only.
 func KeySource(opts Options, vaultPath string) (string, error) {
 	lookup := opts.lookup()
 	if encoded, present := lookup(EnvMaster); present {
@@ -354,16 +357,44 @@ func CreateAt(opts Options, loc Location) (*local.Store, error) {
 	}
 	ks, err := OpenKeyring(opts, false)
 	if err != nil {
-		_ = vault.Close()
-		_ = os.Remove(loc.Path)
-		return nil, errf("could not open the keyring", err, ErrKey)
+		primary := errf("could not open the keyring", err, ErrKey)
+		if rbErr := rollbackNewVault(vault, loc.Path); rbErr != nil {
+			return nil, rollbackFailure(primary, rbErr)
+		}
+		return nil, primary
 	}
 	if err := storeKey(ks, vault.StoreID(), key); err != nil {
-		_ = vault.Close()
-		_ = os.Remove(loc.Path)
+		if rbErr := rollbackNewVault(vault, loc.Path); rbErr != nil {
+			return nil, rollbackFailure(err, rbErr)
+		}
 		return nil, err
 	}
 	return vault, nil
+}
+
+// rollbackNewVault closes the new store and removes the new vault file. It
+// returns the combined cleanup failure, or nil when cleanup succeeded.
+func rollbackNewVault(vault *local.Store, path string) error {
+	var errs []error
+	if err := vault.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// rollbackFailure keeps the original keyring failure in the error chain
+// (so errors.Is still finds ErrKey/ErrKeyExists) while surfacing that
+// cleanup of the new vault also failed. The printed text is fixed and
+// never includes secret material or raw filesystem/database errors.
+func rollbackFailure(primary, rollback error) error {
+	return &safeError{
+		sentinels: []error{ErrRollbackFailed},
+		msg:       primary.Error() + "; rollback of the new vault failed",
+		cause:     errors.Join(primary, rollback),
+	}
 }
 
 // provisionKey returns the master key for a new vault. The bool reports
@@ -440,14 +471,20 @@ func openStore(opts Options, readOnly bool) (*local.Store, error) {
 	return local.Open(loc.Path, key)
 }
 
-func checkLock(home string) error {
-	_, err := os.Stat(filepath.Join(home, LockFileName))
+// IsLocked reports whether the session lock flag at <home>/locked exists.
+// It uses os.Lstat so any entry, including a symlink or dangling symlink,
+// counts as locked. Every error other than a clean missing flag fails
+// closed.
+func IsLocked(home string) bool {
+	_, err := os.Lstat(filepath.Join(home, LockFileName))
 	if err == nil {
-		return ErrVaultLocked
+		return true
 	}
-	// Fail closed: anything but a clean "flag file missing" keeps the
-	// unwrap paths closed.
-	if !errors.Is(err, os.ErrNotExist) {
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+func checkLock(home string) error {
+	if IsLocked(home) {
 		return ErrVaultLocked
 	}
 	return nil

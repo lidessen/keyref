@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -93,27 +92,29 @@ func ValidSourceName(name string) bool {
 }
 
 // ValidateSource checks the name and optional path of a new vault entry.
+// Error messages are fixed so caller-provided values are never echoed.
 func ValidateSource(name, path string) error {
 	if !ValidSourceName(name) {
 		return errf("a source name is 1 to 32 characters of a-z, 0-9, '-' or '_'", nil, ErrInvalidConfig)
 	}
 	if IsBuiltin(name) {
-		return errf(fmt.Sprintf("built-in source %q", name), nil, ErrInvalidConfig, ErrBuiltIn)
+		return errf("a source uses a built-in name", nil, ErrInvalidConfig, ErrBuiltIn)
 	}
 	if path != "" && !filepath.IsAbs(path) {
-		return errf(fmt.Sprintf("source %q needs an absolute vault path", name), nil, ErrInvalidConfig)
+		return errf("a source needs an absolute vault path", nil, ErrInvalidConfig)
 	}
 	return nil
 }
 
 // NormalizeSource validates one configured vault and fills in the default
-// path for a named local vault.
+// path for a named local vault. Error messages are fixed so configuration
+// values are never echoed.
 func NormalizeSource(home, name string, entry Entry) (Entry, error) {
 	if !ValidSourceName(name) {
 		return Entry{}, errf("a source name is 1 to 32 characters of a-z, 0-9, '-' or '_'", nil, ErrInvalidConfig)
 	}
 	if IsBuiltin(name) {
-		return Entry{}, errf(fmt.Sprintf("built-in source %q", name), nil, ErrInvalidConfig, ErrBuiltIn)
+		return Entry{}, errf("a source uses a built-in name", nil, ErrInvalidConfig, ErrBuiltIn)
 	}
 	switch entry.Kind {
 	case KindLocal:
@@ -121,11 +122,11 @@ func NormalizeSource(home, name string, entry Entry) (Entry, error) {
 			entry.Path = filepath.Join(home, name+".db")
 		}
 		if !filepath.IsAbs(entry.Path) {
-			return Entry{}, errf(fmt.Sprintf("source %q needs an absolute vault path", name), nil, ErrInvalidConfig)
+			return Entry{}, errf("a source needs an absolute vault path", nil, ErrInvalidConfig)
 		}
 		return entry, nil
 	default:
-		return Entry{}, errf(fmt.Sprintf("source %q has unsupported kind %q", name, entry.Kind), nil, ErrInvalidConfig)
+		return Entry{}, errf("a source has an unsupported kind", nil, ErrInvalidConfig)
 	}
 }
 
@@ -146,8 +147,12 @@ func LoadSources(home string) (*Sources, error) {
 	if err != nil {
 		return nil, errf("could not read sources.json", err, ErrInvalidConfig)
 	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errf("sources.json must contain a JSON object", nil, ErrInvalidConfig)
+	}
 	var doc document
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
 		return nil, errf("sources.json is not valid", err, ErrInvalidConfig)
@@ -158,7 +163,7 @@ func LoadSources(home string) (*Sources, error) {
 	}
 	for name, entry := range doc.Sources {
 		if IsBuiltin(name) {
-			return nil, errf(fmt.Sprintf("built-in source %q", name), nil, ErrInvalidConfig, ErrBuiltIn)
+			return nil, errf("a configured source uses a built-in name", nil, ErrInvalidConfig, ErrBuiltIn)
 		}
 		norm, err := NormalizeSource(home, name, entry)
 		if err != nil {
@@ -168,7 +173,7 @@ func LoadSources(home string) (*Sources, error) {
 	}
 	if doc.Default != "" {
 		if _, ok := cfg.Entries[doc.Default]; !ok {
-			return nil, errf(fmt.Sprintf("unknown default %q", doc.Default), nil, ErrInvalidConfig, ErrUnknownVault)
+			return nil, errf("the configured default source is unknown", nil, ErrInvalidConfig, ErrUnknownVault)
 		}
 		cfg.Default = doc.Default
 		cfg.HasDefault = true
