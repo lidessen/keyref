@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 )
 
@@ -212,6 +213,46 @@ func VerifyCOSEKey(alg int, coseKey []byte) error {
 		return nil
 	default:
 		return ErrUnsupportedAlgorithm
+	}
+}
+
+// COSEKeyToSPKI converts a canonical COSE_Key (ES256 or EdDSA) to DER-encoded
+// SubjectPublicKeyInfo bytes for WebAuthn AuthenticatorAttestationResponse.getPublicKey().
+func COSEKeyToSPKI(alg int, coseKey []byte) ([]byte, error) {
+	if err := VerifyCOSEKey(alg, coseKey); err != nil {
+		return nil, err
+	}
+	decoded, err := decodeCBOR(coseKey)
+	if err != nil {
+		return nil, ErrInvalidKey
+	}
+	m, ok := decoded.(map[any]any)
+	if !ok {
+		return nil, ErrInvalidKey
+	}
+	x, ok := m[int64(coseLabelX)].([]byte)
+	if !ok {
+		return nil, ErrInvalidKey
+	}
+	switch alg {
+	case AlgES256:
+		y, ok := m[int64(coseLabelY)].([]byte)
+		if !ok {
+			return nil, ErrInvalidKey
+		}
+		point := make([]byte, 65)
+		point[0] = 0x04
+		copy(point[1:33], x)
+		copy(point[33:65], y)
+		pub, err := ecdh.P256().NewPublicKey(point)
+		if err != nil {
+			return nil, ErrInvalidKey
+		}
+		return x509.MarshalPKIXPublicKey(pub)
+	case AlgEdDSA:
+		return x509.MarshalPKIXPublicKey(ed25519.PublicKey(x))
+	default:
+		return nil, ErrUnsupportedAlgorithm
 	}
 }
 

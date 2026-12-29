@@ -2,7 +2,10 @@ package passkey
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -300,5 +303,33 @@ func TestCOSEKeyValidationAndPrivateBinding(t *testing.T) {
 	nonCanonical := append([]byte{0xa4, 0x20, 0x06, 0x01, 0x01, 0x03, 0x27, 0x21, 0x58, 0x20}, pub...)
 	if err := VerifyCOSEKey(AlgEdDSA, nonCanonical); err == nil {
 		t.Fatal("VerifyCOSEKey accepted non-canonical COSE_Key encoding")
+	}
+}
+
+func TestCOSEKeyToSPKI(t *testing.T) {
+	for _, alg := range []int{AlgES256, AlgEdDSA} {
+		priv, coseKey, err := GenerateKey(alg)
+		if err != nil {
+			t.Fatalf("GenerateKey(%d): %v", alg, err)
+		}
+		defer clear(priv)
+		spki, err := COSEKeyToSPKI(alg, coseKey)
+		if err != nil {
+			t.Fatalf("COSEKeyToSPKI(%d): %v", alg, err)
+		}
+		parsed, err := x509.ParsePKIXPublicKey(spki)
+		if err != nil {
+			t.Fatalf("ParsePKIXPublicKey(%d): %v", alg, err)
+		}
+		switch alg {
+		case AlgES256:
+			if _, ok := parsed.(*ecdsa.PublicKey); !ok {
+				t.Fatalf("expected *ecdsa.PublicKey, got %T", parsed)
+			}
+		case AlgEdDSA:
+			if _, ok := parsed.(ed25519.PublicKey); !ok {
+				t.Fatalf("expected ed25519.PublicKey, got %T", parsed)
+			}
+		}
 	}
 }

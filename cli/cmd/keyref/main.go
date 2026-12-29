@@ -67,6 +67,9 @@ func protectedMain() (code int) {
 	defer secret.Purge()
 	defer recoverFatal(&code)
 
+	if len(os.Args) > 0 && filepath.Base(os.Args[0]) == passkeyHostBinaryName {
+		return runPasskeyNativeHost(os.Args[1:], os.Stdin, os.Stdout)
+	}
 	if len(os.Args) < 2 {
 		return usageError("", "missing command")
 	}

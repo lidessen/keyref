@@ -16,15 +16,15 @@ import (
 
 func passkeyRootHelp() commandHelp {
 	return commandHelp{
-		args:     "<list|get|rename|delete>",
-		summary:  "Inspect and manage local passkey metadata. Private keys never leave the local vault.",
-		examples: []string{"keyref passkey list", "keyref passkey get github-passkey --json", "keyref passkey rename old-pk new-pk", "keyref passkey delete old-pk"},
+		args:     "<list|get|rename|delete|arm|install-host>",
+		summary:  "Inspect and manage local passkey metadata and browser host. Private keys never leave the local vault.",
+		examples: []string{"keyref passkey list", "keyref passkey get github-passkey --json", "keyref passkey arm --rp-id example.com", "keyref passkey install-host --browser chromium"},
 	}
 }
 
 func cmdPasskey(args []string) int {
 	if len(args) == 0 {
-		return usageError("passkey", "missing command (expected list, get, rename, or delete)")
+		return usageError("passkey", "missing command (expected list, get, rename, delete, arm, or install-host)")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -40,11 +40,15 @@ func cmdPasskey(args []string) int {
 		return cmdPasskeyRename(rest)
 	case "delete":
 		return cmdPasskeyDelete(rest)
+	case "arm":
+		return cmdPasskeyArm(rest)
+	case "install-host":
+		return cmdPasskeyInstallHost(rest)
 	default:
 		if strings.HasPrefix(cmd, "-") {
 			return usageError("passkey", "unknown flag: %s", cmd)
 		}
-		return usageError("passkey", "unknown command %q (expected list, get, rename, or delete)", cmd)
+		return usageError("passkey", "unknown command %q (expected list, get, rename, delete, arm, or install-host)", cmd)
 	}
 }
 

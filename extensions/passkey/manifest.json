@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Keyref Passkey Bridge",
+  "version": "0.1.0",
+  "description": "Minimal headless WebAuthn bridge to the local Keyref vault.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0B33lK1vAUXWUzMwmPkAaqO4Kobqis3SdycEc/pwmEniWhk0I2XBVOSxmvZinjasJJsH1iUiIjeGDY4ualmDW5OhhX+vKbe3MOhBtBiQOd6qMNKn+LAnhrEXR5qA846ZVE0iuX+vjieiUKhdnRbR72jNNve7m/U4ZSipaFdYMKG1ggVC5ZwJJrOkHw9QO3Qs34Fhp34velMctgepBlbrzzsr+WsgD7RHJjDYUtEk+/wPepplQq5bZZ3uzIbhlc+x4BqrYqsZ2RZmTYAm3A01g4+5Mvup1Sb1uWgGuk/NHvjmlQ35VLjEdlJ0Vu0n6obzVjUzT1ghoBtxxUTbvmlcXQIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "isolated.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED",
+      "all_frames": false
+    }
+  ]
+}
