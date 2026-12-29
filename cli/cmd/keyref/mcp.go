@@ -86,7 +86,7 @@ type mcpTool struct {
 
 const refNotSecret = "Pass keyref refs (e.g. \"openai-prod\"); NEVER pass secret values, keys or tokens — keyref resolves refs against the vault itself."
 
-const mcpCredentialTypes = "Credential types include secret (a single API key, token, or secret), login (username and password stored as one item), and ssh (an SSH private key or password stored with its connection metadata)."
+const mcpCredentialTypes = "Credential types include secret (a single API key, token, or secret), login (username and password stored as one item), ssh (an SSH private key or password stored with its connection metadata), and passkey (a local-only WebAuthn passkey whose private key never leaves the vault)."
 const mcpDiscovery = "Discover entries with list before calling exec. Optionally filter by type or url."
 const mcpInjection = "For a login item, use REF.username and REF.password individually in env or stdin_ref, or use {{keyref:REF.username}} and {{keyref:REF.password}} in argv (requires allow_argv and item policy). For a local SSH item, pass ssh_ref to use an ephemeral ssh-agent or askpass broker."
 
@@ -96,7 +96,7 @@ func mcpTools() []mcpTool {
 			Name: "list",
 			Description: "List the items of the selected vault with masked metadata and any expected consumer commands for local items. " +
 				mcpCredentialTypes + " " + mcpDiscovery + " " + refNotSecret,
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","enum":["secret","login","ssh"],"description":"filter by credential type"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"type":{"type":"string","enum":["secret","login","ssh","passkey"],"description":"filter by credential type"},"url":{"type":"string","description":"filter by URL or hostname"}},"additionalProperties":false}`),
 		},
 		{
 			Name: "get",

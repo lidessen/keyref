@@ -449,6 +449,9 @@ func cmdSet(args []string) int {
 	if !local.ValidRef(ref) {
 		return usageError("set", "invalid ref %q: a ref is one lowercase letter, or 2-64 lowercase letters, digits and hyphens starting with a letter and ending with a letter or digit", ref)
 	}
+	if *entryType == "passkey" {
+		return usageError("set", "passkeys cannot be stored with keyref set; use the passkey API to register a WebAuthn credential")
+	}
 	if *entryType != "" && *entryType != "secret" && *entryType != "login" && *entryType != "ssh" {
 		return usageError("set", "--type must be secret, login, or ssh")
 	}
@@ -758,23 +761,30 @@ func runLocalGet(p config.Paths, spec source.Spec, ref string, jsonOut, reveal b
 	}
 	defer vault.Close()
 	if reveal {
-		if _, err := vault.Stat(context.Background(), ref); err != nil {
+		m, err := vault.Stat(context.Background(), ref)
+		if err != nil {
 			if errors.Is(err, local.ErrNotFound) {
 				return fatalf(exitcode.UnknownRef, "unknown ref %q", ref)
 			}
 			return fatalf(1, "could not read %q: %v", ref, err)
+		}
+		if m.Type == "passkey" {
+			return fatalf(exitcode.PolicyRejection, "passkey %q cannot be revealed; private keys never leave the local vault", ref)
 		}
 		// Confirm on the controlling terminal so stdout can stay piped
 		// to the consumer (design.md §17.4).
 		if err := confirmReveal(ref); err != nil {
 			return fatalf(exitcode.PolicyRejection, "%v", err)
 		}
-		err := vault.Use(context.Background(), ref, func(value []byte) error {
+		err = vault.Use(context.Background(), ref, func(value []byte) error {
 			_, err := os.Stdout.Write(value)
 			return err
 		})
 		if errors.Is(err, local.ErrNotFound) {
 			return fatalf(exitcode.UnknownRef, "unknown ref %q", ref)
+		}
+		if errors.Is(err, local.ErrPasskeyRefused) {
+			return fatalf(exitcode.PolicyRejection, "passkey %q cannot be revealed; private keys never leave the local vault", ref)
 		}
 		if err != nil {
 			return fatalf(1, "could not read %q: %v", ref, err)
@@ -802,16 +812,32 @@ func localEntry(m local.Meta, vault string) (meta.Entry, error) {
 	if err != nil {
 		return meta.Entry{}, err
 	}
+	var pk *meta.PasskeyEntry
+	if m.Passkey != nil {
+		pk = &meta.PasskeyEntry{
+			CredentialID: m.Passkey.CredentialID,
+			RPID:         m.Passkey.RPID,
+			RPName:       m.Passkey.RPName,
+			UserHandle:   m.Passkey.UserHandle,
+			UserName:     m.Passkey.UserName,
+			Algorithm:    m.Passkey.Algorithm,
+			PublicKey:    m.Passkey.PublicKey,
+			SignCount:    m.Passkey.SignCount,
+			Confirm:      m.Passkey.Confirm,
+			CreatedAt:    m.Passkey.CreatedAt,
+		}
+	}
 	return meta.Entry{
 		Vault: vault, Username: m.Username, URL: m.URL,
 		Host: m.Host, Port: m.Port, SSHAuth: m.SSHAuth, Fingerprint: m.Fingerprint,
+		Passkey:          pk,
 		Ref:              m.Ref,
 		Name:             m.Ref,
 		Description:      m.Description,
 		Type:             entryType,
 		Masked:           m.Masked,
 		Sensitivity:      "standard",
-		Injectable:       true,
+		Injectable:       entryType != "passkey",
 		ExpectedCommands: m.Policy.ExpectedCommands,
 	}, nil
 }
@@ -936,7 +962,7 @@ func checkSecretSize(value []byte) ([]byte, error) {
 func localExecRef(m *local.Meta) *exec.ResolvedRef {
 	return &exec.ResolvedRef{
 		Ref:        m.Ref,
-		Injectable: true,
+		Injectable: m.Type != "passkey",
 		Policy: exec.Policy{
 			Sensitivity:      "standard",
 			AllowedHosts:     m.Policy.AllowedHosts,
@@ -984,6 +1010,9 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 		m, err := vault.Stat(context.Background(), base)
 		switch {
 		case err == nil:
+			if m.Type == "passkey" {
+				return fatalfTo(opts.Stderr, exitcode.PolicyRejection, "passkey %q cannot be injected via exec; private keys never leave the local vault", base)
+			}
 			if ref == opts.LoginRef && m.Type != "login" {
 				return fatalfTo(opts.Stderr, exitcode.InjectionInvalid, "--stdin-login requires a login item")
 			}
@@ -1065,6 +1094,9 @@ func runLocalExec(p config.Paths, opts execOptions, spec source.Spec) int {
 		case errors.Is(err, local.ErrNotFound):
 			fmt.Fprintf(opts.Stderr, "keyref: unknown ref %q in source %q\n", ref, spec.Name)
 			return nil, exitcode.UnknownRef, "unknown-ref"
+		case errors.Is(err, local.ErrPasskeyRefused):
+			fmt.Fprintf(opts.Stderr, "keyref: passkey %q cannot be injected via exec; private keys never leave the local vault\n", ref)
+			return nil, exitcode.PolicyRejection, "passkey"
 		case errors.Is(err, local.ErrNotSSH):
 			fmt.Fprintln(opts.Stderr, "keyref: --ssh requires an ssh item")
 			return nil, exitcode.InjectionInvalid, "ssh-fields"

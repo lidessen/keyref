@@ -171,6 +171,17 @@ func cmdTransfer(command string, args []string) int {
 		if !found {
 			return fatalf(exitcode.UnknownRef, "ref %q not found in %q", ref, origin)
 		}
+		if push && localByRef[ref].Type == "passkey" {
+			if !*all {
+				return fatalf(exitcode.PolicyRejection, "passkey %q cannot be pushed; passkeys are local-only", ref)
+			}
+			plan = append(plan, action{ref, "skip"})
+			skips++
+			continue
+		}
+		if !push && inLocal && *overwrite && localByRef[ref].Type == "passkey" {
+			return fatalf(exitcode.PolicyRejection, "cannot overwrite local passkey %q with a remote secret", ref)
+		}
 		switch {
 		case exists && !*overwrite:
 			plan = append(plan, action{ref, "skip"})
@@ -349,6 +360,9 @@ func pushEntry(ctx context.Context, c *remoteClient, vault *local.Store, entry l
 }
 
 func pushEntryErr(ctx context.Context, c *remoteClient, entry local.Meta, vault *local.Store) (int, string) {
+	if entry.Type == "passkey" {
+		return exitcode.PolicyRejection, fmt.Sprintf("passkey %q cannot be pushed; passkeys are local-only", entry.Ref)
+	}
 	var value []byte
 	if err := vault.Use(ctx, entry.Ref, func(raw []byte) error {
 		value = bytes.Clone(raw)
@@ -356,6 +370,9 @@ func pushEntryErr(ctx context.Context, c *remoteClient, entry local.Meta, vault 
 	}); err != nil {
 		if errors.Is(err, local.ErrNotFound) {
 			return exitcode.UnknownRef, fmt.Sprintf("local ref %q no longer exists", entry.Ref)
+		}
+		if errors.Is(err, local.ErrPasskeyRefused) {
+			return exitcode.PolicyRejection, fmt.Sprintf("passkey %q cannot be pushed; passkeys are local-only", entry.Ref)
 		}
 		return 1, fmt.Sprintf("read local ref %q: %v", entry.Ref, err)
 	}

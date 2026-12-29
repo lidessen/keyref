@@ -21,24 +21,39 @@ var ErrUnknownRef = errors.New("meta: unknown ref or no view grant")
 // this device — same user-facing outcome as unknown ref.
 var ErrNoViewGrant = errors.New("meta: no view grant for item")
 
+// PasskeyEntry carries non-secret WebAuthn metadata for a local passkey entry.
+type PasskeyEntry struct {
+	CredentialID string `json:"credential_id"`
+	RPID         string `json:"rp_id"`
+	RPName       string `json:"rp_name,omitempty"`
+	UserHandle   string `json:"user_handle,omitempty"`
+	UserName     string `json:"user_name,omitempty"`
+	Algorithm    int    `json:"alg"`
+	PublicKey    string `json:"public_key"`
+	SignCount    uint32 `json:"sign_count"`
+	Confirm      string `json:"confirm"`
+	CreatedAt    int64  `json:"created_at,omitempty"`
+}
+
 // Entry is one row of list/get output. There is deliberately no value
 // field (design.md §12.2, §15).
 type Entry struct {
-	Vault            string   `json:"vault"`
-	Ref              string   `json:"ref"`
-	Name             string   `json:"name"`
-	Description      string   `json:"description"`
-	Type             string   `json:"type"`
-	Username         string   `json:"username,omitempty"`
-	URL              string   `json:"url,omitempty"`
-	Host             string   `json:"host,omitempty"`
-	Port             int      `json:"port,omitempty"`
-	SSHAuth          string   `json:"ssh_auth,omitempty"`
-	Fingerprint      string   `json:"fingerprint,omitempty"`
-	Masked           string   `json:"masked"`
-	Sensitivity      string   `json:"sensitivity"`
-	Injectable       bool     `json:"injectable"`
-	ExpectedCommands []string `json:"expected_commands,omitempty"`
+	Vault            string        `json:"vault"`
+	Ref              string        `json:"ref"`
+	Name             string        `json:"name"`
+	Description      string        `json:"description"`
+	Type             string        `json:"type"`
+	Username         string        `json:"username,omitempty"`
+	URL              string        `json:"url,omitempty"`
+	Host             string        `json:"host,omitempty"`
+	Port             int           `json:"port,omitempty"`
+	SSHAuth          string        `json:"ssh_auth,omitempty"`
+	Fingerprint      string        `json:"fingerprint,omitempty"`
+	Passkey          *PasskeyEntry `json:"passkey,omitempty"`
+	Masked           string        `json:"masked"`
+	Sensitivity      string        `json:"sensitivity"`
+	Injectable       bool          `json:"injectable"`
+	ExpectedCommands []string      `json:"expected_commands,omitempty"`
 }
 
 // NormalizeType maps stored credential types to the public metadata model.
@@ -46,7 +61,7 @@ func NormalizeType(raw string) (string, error) {
 	switch raw {
 	case "", "local", "remote", "api_key", "token", "password", "note", "generic", "secret":
 		return "secret", nil
-	case "login", "ssh":
+	case "login", "ssh", "passkey":
 		return raw, nil
 	default:
 		return "", fmt.Errorf("unsupported credential type %q", raw)

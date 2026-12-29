@@ -265,7 +265,7 @@ func (s Spec) CheckOperation(operation string) error {
 			return nil
 		case "mcp":
 			return fmt.Errorf("mcp is not supported for source %q", s.Name)
-		case "init", "rename", "ssh", "import-env":
+		case "init", "rename", "ssh", "passkey", "import-env":
 			return fmt.Errorf("%s is only supported on local vaults", operation)
 		default:
 			return fmt.Errorf("%s is not supported for source %q", operation, s.Name)
@@ -279,7 +279,7 @@ func (s Spec) CheckOperation(operation string) error {
 			return nil
 		case "set", "delete":
 			return fmt.Errorf("%s is not supported for source %q: the paired vault is read-only for the CLI", operation, s.Name)
-		case "init", "rename", "ssh", "import-env":
+		case "init", "rename", "ssh", "passkey", "import-env":
 			return fmt.Errorf("%s is only supported on local vaults", operation)
 		default:
 			return fmt.Errorf("%s is not supported for source %q", operation, s.Name)

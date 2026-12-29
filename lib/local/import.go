@@ -86,6 +86,9 @@ func (s *Store) Import(ctx context.Context, items []ImportItem) ([]ImportStatus,
 		if len(item.Value) == 0 || len(item.Value) > maxValue {
 			return nil, ErrInvalidValueSize
 		}
+		if looksLikePasskeyPayload(item.Value) {
+			return nil, ErrPasskeyRefused
+		}
 	}
 	if len(items) == 0 {
 		return []ImportStatus{}, nil
@@ -157,6 +160,9 @@ func (s *Store) Import(ctx context.Context, items []ImportItem) ([]ImportStatus,
 			if err != nil || existing.Ref != item.Ref {
 				return nil, ErrCorruptStore
 			}
+			if existing.Type == "passkey" {
+				return nil, ErrPasskeyRefused
+			}
 			plans[i].existing = existing
 		}
 		aad, err := keycrypto.SecretAAD(s.id, id)
@@ -168,6 +174,10 @@ func (s *Store) Import(ctx context.Context, items []ImportItem) ([]ImportStatus,
 			return nil, classify(ErrCorruptStore, "", err)
 		}
 		if len(plain) == 0 || len(plain) > maxValue {
+			keycrypto.WipeKey(plain)
+			return nil, ErrCorruptStore
+		}
+		if looksLikePasskeyPayload(plain) {
 			keycrypto.WipeKey(plain)
 			return nil, ErrCorruptStore
 		}

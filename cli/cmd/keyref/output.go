@@ -435,6 +435,21 @@ func renderEntryText(w io.Writer, e *meta.Entry) error {
 	if e.Fingerprint != "" {
 		fields = append(fields, kvField{"Fingerprint", sanitizeText(e.Fingerprint)})
 	}
+	if e.Passkey != nil {
+		fields = append(fields, kvField{"RP ID", sanitizeText(e.Passkey.RPID)})
+		if e.Passkey.RPName != "" {
+			fields = append(fields, kvField{"RP name", sanitizeText(e.Passkey.RPName)})
+		}
+		if e.Passkey.UserName != "" {
+			fields = append(fields, kvField{"User name", sanitizeText(e.Passkey.UserName)})
+		}
+		fields = append(fields,
+			kvField{"Credential ID", sanitizeText(e.Passkey.CredentialID)},
+			kvField{"Algorithm", strconv.Itoa(e.Passkey.Algorithm)},
+			kvField{"Sign count", strconv.FormatUint(uint64(e.Passkey.SignCount), 10)},
+			kvField{"Confirm", sanitizeText(e.Passkey.Confirm)},
+		)
+	}
 	if e.Masked != "" {
 		fields = append(fields, kvField{"Masked", sanitizeText(e.Masked)})
 	}

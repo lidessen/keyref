@@ -147,7 +147,7 @@ func TestListFiltersCLIAndMCP(t *testing.T) {
 		t.Fatalf("invalid arguments: %s", text)
 	}
 	for _, tool := range mcpTools() {
-		if tool.Name == "list" && (!strings.Contains(string(tool.InputSchema), `"type":{"type":"string","enum":["secret","login","ssh"]`) || !strings.Contains(string(tool.InputSchema), `"url":{"type":"string"`)) {
+		if tool.Name == "list" && (!strings.Contains(string(tool.InputSchema), `"type":{"type":"string","enum":["secret","login","ssh","passkey"]`) || !strings.Contains(string(tool.InputSchema), `"url":{"type":"string"`)) {
 			t.Fatalf("list schema: %s", tool.InputSchema)
 		}
 	}

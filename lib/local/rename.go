@@ -97,6 +97,9 @@ func (s *Store) Rename(ctx context.Context, oldRef, newRef string) error {
 	if metaNull && looksLikeSSHPayload(plain) {
 		return ErrCorruptStore
 	}
+	if m.Type != "passkey" && looksLikePasskeyPayload(plain) {
+		return ErrCorruptStore
+	}
 	if m.Type == "login" {
 		username, value, err := decodeLogin(plain, m)
 		keycrypto.WipeKey(username)
@@ -110,6 +113,12 @@ func (s *Store) Rename(ctx context.Context, oldRef, newRef string) error {
 			return err
 		}
 		cred.wipe()
+	} else if m.Type == "passkey" {
+		priv, err := decodeAndValidatePasskey(plain, m)
+		if err != nil {
+			return err
+		}
+		keycrypto.WipeKey(priv)
 	} else if m.Incomplete {
 		m.Masked, m.Bytes = Mask(plain), len(plain)
 	} else if m.Bytes != len(plain) {

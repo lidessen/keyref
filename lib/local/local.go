@@ -170,8 +170,9 @@ type Meta struct {
 	URL         string `json:"url,omitempty"`
 	Host        string `json:"host,omitempty"`
 	Port        int    `json:"port,omitempty"`
-	SSHAuth     string `json:"sshAuth,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
+	SSHAuth     string       `json:"sshAuth,omitempty"`
+	Fingerprint string       `json:"fingerprint,omitempty"`
+	Passkey     *PasskeyMeta `json:"passkey,omitempty"`
 	// Incomplete marks legacy metadata whose mask and size are unknown.
 	// It is derived on read and is never stored in the encrypted JSON.
 	Incomplete bool `json:"-"`
@@ -706,6 +707,18 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)", id).Scan(&exists); err != nil {
 		return false, sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not read the entry", err)
 	}
+	if exists != 0 {
+		var oldMeta []byte
+		var metaNull bool
+		if err := tx.QueryRowContext(ctx, "SELECT substr(meta,1,?), meta IS NULL FROM entries WHERE id = ?", maxMeta+1, id).Scan(&oldMeta, &metaNull); err != nil {
+			return false, sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not inspect the existing entry", err)
+		}
+		if !metaNull {
+			if existing, err := s.openMeta(id, oldMeta); err == nil && existing.Type == "passkey" {
+				return false, ErrPasskeyRefused
+			}
+		}
+	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO entries(id,meta,blob) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, blob=excluded.blob", id, metaBlob, blob)
 	if err == nil {
 		err = tx.Commit()
@@ -778,6 +791,7 @@ func (s *Store) openMeta(id string, blob []byte) (*Meta, error) {
 			Port        int          `json:"port,omitempty"`
 			SSHAuth     string       `json:"sshAuth,omitempty"`
 			Fingerprint string       `json:"fingerprint,omitempty"`
+			Passkey     *PasskeyMeta `json:"passkey,omitempty"`
 		}
 		var lm legacyMeta
 		if err := dec.Decode(&lm); err != nil {
@@ -787,7 +801,7 @@ func (s *Store) openMeta(id string, blob []byte) (*Meta, error) {
 			V: lm.V, Ref: lm.Ref, Description: lm.Description, Masked: lm.Masked,
 			Bytes: lm.Bytes, UpdatedAt: lm.UpdatedAt, Type: lm.Type,
 			Username: lm.Username, URL: lm.URL, Host: lm.Host, Port: lm.Port,
-			SSHAuth: lm.SSHAuth, Fingerprint: lm.Fingerprint,
+			SSHAuth: lm.SSHAuth, Fingerprint: lm.Fingerprint, Passkey: lm.Passkey,
 			Policy: Policy{
 				AllowedHosts: lm.Policy.AllowedHosts,
 				AllowArgv:    lm.Policy.AllowArgv,
@@ -805,7 +819,7 @@ func (s *Store) openMeta(id string, blob []byte) (*Meta, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, classify(ErrCorruptStore, "", err)
 	}
-	if (m.Type != "" && m.Type != "login" && m.Type != "ssh") || (m.Type == "" && (m.Username != "" || m.URL != "")) || !validSSHMeta(&m) {
+	if (m.Type != "" && m.Type != "login" && m.Type != "ssh" && m.Type != "passkey") || (m.Type == "" && (m.Username != "" || m.URL != "")) || !validSSHMeta(&m) || !validPasskeyMeta(&m) {
 		return nil, ErrCorruptStore
 	}
 	if m.V != 1 || !ValidRef(m.Ref) || m.Bytes < 0 || m.Bytes > maxValue || m.Masked == "" || !m.Policy.valid() {
@@ -921,6 +935,9 @@ func (s *Store) Use(ctx context.Context, ref string, fn func([]byte) error) erro
 	defer keycrypto.WipeKey(plain)
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if m != nil && m.Type == "passkey" {
+		return ErrPasskeyRefused
 	}
 	if m != nil && m.Type == "login" {
 		username, value, err := decodeLogin(plain, m)
@@ -1078,6 +1095,10 @@ func (s *Store) read(ctx context.Context, ref string) ([]byte, *Meta, error) {
 		m, _ = s.openMeta(id, metaBlob)
 	}
 	if m == nil && looksLikeSSHPayload(plain) {
+		keycrypto.WipeKey(plain)
+		return nil, nil, ErrCorruptStore
+	}
+	if (m == nil || m.Type != "passkey") && looksLikePasskeyPayload(plain) {
 		keycrypto.WipeKey(plain)
 		return nil, nil, ErrCorruptStore
 	}

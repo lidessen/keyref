@@ -138,6 +138,8 @@ func dispatch(cmd string, args []string) int {
 		return 0
 	case "ssh":
 		return cmdSSH(args)
+	case "passkey":
+		return cmdPasskey(args)
 	case "exec":
 		return cmdExec(args)
 	case "doctor":
@@ -184,9 +186,10 @@ credential types:
   secret (default)      single API key, token, or secret value
   login                 username + password pair stored as ONE item (never split into two)
   ssh                   SSH password or private key (+ host, username, port) stored as ONE item
+  passkey               local-only WebAuthn passkey (metadata inspection, rename, delete; never revealed/injected/pushed)
 
 core commands:
-  set, get, list, ssh, exec, import-env, rename, delete
+  set, get, list, ssh, passkey, exec, import-env, rename, delete
 
 vaults & tools:
   init, status, doctor, lock, unlock, vault, remote, push, pull, server, mcp, update, version
@@ -493,7 +496,7 @@ func cmdList(args []string) int {
 	entryURL := fs.String("url", "", "filter by URL or hostname")
 	doc := commandHelp{
 		args:    "[flags] [--vault NAME | --all]",
-		summary: "List masked metadata in the current vault. Filter by credential type (secret, login, ssh) or hostname. --all lists every available vault and cannot be combined with --vault.",
+		summary: "List masked metadata in the current vault. Filter by credential type (secret, login, ssh, passkey) or hostname. --all lists every available vault and cannot be combined with --vault.",
 		groups: []flagGroup{
 			{"Filters", []string{"type TYPE", "url HOST"}},
 			{"Output", []string{"json"}},

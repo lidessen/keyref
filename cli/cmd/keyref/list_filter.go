@@ -40,7 +40,7 @@ func (filter *listFilter) validate() error {
 	if filter.Type != nil {
 		entryType := strings.ToLower(strings.TrimSpace(*filter.Type))
 		switch entryType {
-		case "secret", "login", "ssh":
+		case "secret", "login", "ssh", "passkey":
 			filter.Type = &entryType
 		case "local", "remote":
 			return fmt.Errorf("invalid credential type %q. Use --vault %s", entryType, entryType)
@@ -72,6 +72,9 @@ func filterEntries(entries []meta.Entry, filter listFilter) []meta.Entry {
 				if e.Port > 0 {
 					entryPort = strconv.Itoa(e.Port)
 				}
+			}
+			if e.URL == "" && e.Host == "" && e.Type == "passkey" && e.Passkey != nil {
+				entryHost, ok = e.Passkey.RPID, true
 			}
 			if !ok || !strings.EqualFold(filter.host, entryHost) || (filter.port != "" && filter.port != entryPort) {
 				continue
