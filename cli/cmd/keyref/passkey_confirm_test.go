@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/lib/local"
@@ -158,15 +159,31 @@ func parseFakeZenityPID(t *testing.T, path string, timeout time.Duration) int {
 	return 0
 }
 
+func processGone(pid int) bool {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return true
+	}
+	// On Linux a killed grandchild may stay in zombie state (Z) until PID 1 reaps it.
+	if stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+		if idx := bytes.LastIndexByte(stat, ')'); idx >= 0 && idx+2 < len(stat) {
+			state := stat[idx+2]
+			if state == 'Z' || state == 'X' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func waitProcessGone(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); err != nil {
+		if processGone(pid) {
 			return true
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return syscall.Kill(pid, 0) != nil
+	return processGone(pid)
 }
 
 func TestPasskeyHostNativeConfirmerProcessOutcomesAndNoOrphans(t *testing.T) {
@@ -232,9 +249,11 @@ func TestPasskeyHostNativeConfirmerProcessOutcomesAndNoOrphans(t *testing.T) {
 	t.Run("stdin-eof-cancels-and-kills-process", func(t *testing.T) {
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "pid")
-		writeFakeZenity(t, dir, "#!/bin/sh\necho $$ > \"$PASSKEY_TEST_PID_FILE\"\nexec sleep 30\n")
+		childPIDFile := filepath.Join(dir, "child_pid")
+		writeFakeZenity(t, dir, "#!/bin/sh\nsleep 30 &\nchild=$!\necho \"$child\" > \"$PASSKEY_TEST_CHILD_PID_FILE\"\necho $$ > \"$PASSKEY_TEST_PID_FILE\"\nwait \"$child\"\n")
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		t.Setenv("PASSKEY_TEST_PID_FILE", pidFile)
+		t.Setenv("PASSKEY_TEST_CHILD_PID_FILE", childPIDFile)
 
 		r, w, err := os.Pipe()
 		if err != nil {
@@ -253,6 +272,7 @@ func TestPasskeyHostNativeConfirmerProcessOutcomesAndNoOrphans(t *testing.T) {
 		}()
 
 		pid := parseFakeZenityPID(t, pidFile, 3*time.Second)
+		childPID := parseFakeZenityPID(t, childPIDFile, 3*time.Second)
 		select {
 		case code := <-done:
 			t.Fatalf("host exited prematurely with %d while confirm pending", code)
@@ -275,5 +295,55 @@ func TestPasskeyHostNativeConfirmerProcessOutcomesAndNoOrphans(t *testing.T) {
 		if !waitProcessGone(pid, 2*time.Second) {
 			t.Fatalf("confirmation process %d leaked after stdin EOF", pid)
 		}
+		if !waitProcessGone(childPID, 2*time.Second) {
+			t.Fatalf("confirmation descendant process %d leaked after stdin EOF", childPID)
+		}
 	})
+}
+
+func TestPasskeyDialogArgumentSafetyAndRuneTruncation(t *testing.T) {
+	evil := passkeyConfirmPrompt{
+		RPID:     `example.com" & do shell script "id" --evil`,
+		RPName:   "Evil\nRP\x00\x1b[31m\"\\$(id)",
+		Origin:   `https://example.com`,
+		UserName: `-flag "--approved" '` + strings.Repeat("界", 250),
+	}
+
+	// macOS osascript uses a constant "on run argv" script with zero
+	// interpolation and passes untrusted text strictly after "--".
+	dArgs := darwinConfirmArgs(evil)
+	if len(dArgs) != 4 || dArgs[0] != "-e" || dArgs[2] != "--" {
+		t.Fatalf("unexpected darwinConfirmArgs shape: %q", dArgs)
+	}
+	if dArgs[1] != darwinConfirmScript {
+		t.Fatalf("darwin script was modified dynamically: %q", dArgs[1])
+	}
+	if !strings.Contains(dArgs[1], "on run argv") || !strings.Contains(dArgs[1], "(item 1 of argv)") {
+		t.Fatalf("darwin script must read prompt from argv: %q", dArgs[1])
+	}
+	if strings.Contains(dArgs[1], "do shell script") || strings.Contains(dArgs[1], "example.com") {
+		t.Fatalf("darwin script interpolated untrusted input: %q", dArgs[1])
+	}
+
+	// Linux zenity and kdialog bind untrusted text safely via --opt=value.
+	zArgs := zenityConfirmArgs(evil)
+	if len(zArgs) != 5 || !strings.HasPrefix(zArgs[4], "--text=") {
+		t.Fatalf("unexpected zenityConfirmArgs: %q", zArgs)
+	}
+	kArgs := kdialogConfirmArgs(evil)
+	if len(kArgs) != 2 || !strings.HasPrefix(kArgs[1], "--yesno=") {
+		t.Fatalf("unexpected kdialogConfirmArgs: %q", kArgs)
+	}
+
+	// Truncation preserves valid UTF-8 and strips control characters.
+	text := passkeyDialogText(evil)
+	if strings.ContainsAny(text, "\x00\r\n\x1b") {
+		t.Fatalf("dialog text retained control characters: %q", text)
+	}
+	if !utf8.ValidString(text) {
+		t.Fatalf("dialog text is not valid UTF-8: %q", text)
+	}
+	if len([]rune(text)) > maxPasskeyDialogRunes {
+		t.Fatalf("dialog text exceeded rune limit: %d > %d", len([]rune(text)), maxPasskeyDialogRunes)
+	}
 }

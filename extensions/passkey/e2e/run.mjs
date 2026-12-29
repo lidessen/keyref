@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
@@ -386,7 +387,71 @@ async function assertNoOrphanConfirmation(controlDir, binDir) {
   await waitNoHostProcesses(binDir);
 }
 
+async function assertBackgroundRejectsDuplicateRequestId() {
+  const source = fs.readFileSync(path.join(extDir, "background.js"), "utf8");
+  const makeEvent = () => ({
+    listener: null,
+    addListener(fn) {
+      this.listener = fn;
+    },
+  });
+  const onMessage = makeEvent();
+  const onRemoved = makeEvent();
+  const ports = [];
+  const chrome = {
+    runtime: {
+      id: "hfcoigeheopfmhcijnhchenonofpjjgj",
+      onMessage,
+      connectNative() {
+        const port = {
+          onMessage: makeEvent(),
+          onDisconnect: makeEvent(),
+          postMessage() {},
+          disconnect() {
+            this.closed = true;
+          },
+          closed: false,
+        };
+        ports.push(port);
+        return port;
+      },
+    },
+    tabs: { onRemoved },
+  };
+  vm.runInNewContext(source, { chrome, URL, Set, Map, Object, Array, String, Number });
+
+  const sender = {
+    id: chrome.runtime.id,
+    tab: { id: 7 },
+    frameId: 0,
+    origin: "https://example.com",
+  };
+  const req = {
+    type: "keyref-passkey-request",
+    requestId: "dup-1",
+    payload: {
+      op: "get",
+      rpId: "example.com",
+      challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    },
+  };
+  const responses = [];
+  const async1 = onMessage.listener(req, sender, (r) => responses.push(r));
+  assert.equal(async1, true, "first request must stay async");
+  assert.equal(ports.length, 1, "first request must open one native port");
+
+  const async2 = onMessage.listener(req, sender, (r) => responses.push(r));
+  assert.equal(async2, false, "duplicate in-flight request must fail synchronously");
+  assert.equal(ports.length, 1, "duplicate in-flight request must not open a second port");
+  assert.equal(responses.length, 1, "duplicate in-flight request must reply immediately");
+  assert.deepEqual({ ...responses[0] }, { ok: false, fallback: true });
+
+  onRemoved.listener(7);
+  assert.equal(ports[0].closed, true, "tab close must disconnect the original native port");
+}
+
 async function main() {
+  await assertBackgroundRejectsDuplicateRequestId();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "keyref-passkey-e2e-"));
   const binDir = path.join(tmp, "bin");
   const fakeBinDir = path.join(tmp, "fake-bin");
@@ -505,9 +570,28 @@ esac
     await page.goto(rp1.origin, { waitUntil: "domcontentloaded" });
 
     // ------------------------------------------------------------------
-    // Scenario 1: Armed create -> get login succeeds + zero writes on get
+    // Scenario 1: Default arm is confirm=always; --confirm never needs TTY;
+    // armed create -> get login succeeds + zero writes on get
     // ------------------------------------------------------------------
-    runKeyref(keyrefBin, childEnv, ["passkey", "arm", "--rp-id", "localhost", "--ttl", "60s"]);
+    let armNeverExit = 0;
+    try {
+      execFileSync(
+        "setsid",
+        [keyrefBin, "passkey", "arm", "--rp-id", "localhost", "--confirm", "never"],
+        { env: childEnv, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }
+      );
+    } catch (err) {
+      armNeverExit = err.status ?? 1;
+    }
+    assert.equal(armNeverExit, 10, "passkey arm --confirm never without TTY must exit 10");
+    assert.equal(fs.existsSync(path.join(keyrefHome, "passkey-arm.json")), false, "rejected arm must not write arm file");
+    results.armNeverRequiresTTY = { exitCode: armNeverExit };
+
+    const armReceipt = JSON.parse(
+      runKeyref(keyrefBin, childEnv, ["passkey", "arm", "--rp-id", "localhost", "--ttl", "60s", "--json"])
+    );
+    assert.equal(armReceipt.confirm, "always", "omitting --confirm must default to always");
+    results.armDefaultConfirm = armReceipt.confirm;
 
     const regResult = await page.evaluate(async () => {
       const captured = [];
@@ -583,12 +667,14 @@ esac
     const passkeysAfterCreate = JSON.parse(runKeyref(keyrefBin, childEnv, ["passkey", "list", "--json"]));
     assert.equal(passkeysAfterCreate.length, 1);
     assert.equal(passkeysAfterCreate[0].passkey.credential_id, regResult.finish.credId);
+    assert.equal(passkeysAfterCreate[0].passkey.confirm, "always");
 
     // Snapshot local.db BEFORE get.
     const localDBPath = path.join(keyrefHome, "local.db");
     const hashBeforeGet = fileHash(localDBPath);
 
-    const loginResult = await page.evaluate(async () => {
+    resetZenityCurrent(zenityControlDir);
+    const loginPending = page.evaluate(async () => {
       const captured = [];
       const onMsg = (ev) => {
         if (ev.data?.channel === "dev.keyref.passkey.v1" && ev.data?.type === "response") {
@@ -631,6 +717,10 @@ esac
         window.removeEventListener("message", onMsg);
       }
     });
+    const loginZenityPid = await waitForZenityPid(zenityControlDir);
+    await writeZenityDecision(zenityFifo, "approve");
+    const loginResult = await loginPending;
+    await waitProcessGone(loginZenityPid);
     assert.equal(loginResult.hasL3, true);
     assert.equal(loginResult.finish.ok, true);
     assert.equal(loginResult.finish.signCount, 0);
@@ -768,7 +858,8 @@ esac
     assert.deepEqual(Object.keys(lockedGetOutcome.probeResp).sort(), ["fallback", "ok"]);
     assert.ok(lockedGetOutcome.getErr !== null, "locked get must fall back to native (which lacks keyref cred)");
     runKeyref(keyrefBin, childEnv, ["unlock"]);
-    const unlockedGet = await page.evaluate(async (keyrefCredId) => {
+    resetZenityCurrent(zenityControlDir);
+    const unlockedGetPending = page.evaluate(async (keyrefCredId) => {
       const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
       const b64uToBuf = (s) => {
         const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
@@ -790,6 +881,10 @@ esac
         body: JSON.stringify(assertion.toJSON()),
       }).then((r) => r.json());
     }, regResult.finish.credId);
+    const unlockedZenityPid = await waitForZenityPid(zenityControlDir);
+    await writeZenityDecision(zenityFifo, "approve");
+    const unlockedGet = await unlockedGetPending;
+    await waitProcessGone(unlockedZenityPid);
     assert.equal(unlockedGet.ok, true, "get must succeed again immediately after unlock");
     results.lockedFallback = { ...lockedGetOutcome, unlockedLoginOK: true };
 
@@ -970,8 +1065,10 @@ esac
     }
     const passkeysAfterConfirmReg = JSON.parse(runKeyref(keyrefBin, childEnv, ["passkey", "list", "--json"]));
     assert.equal(passkeysAfterConfirmReg.length, 2);
-    const confirmAlwaysEntries = passkeysAfterConfirmReg.filter((e) => e.passkey?.confirm === "always");
-    assert.equal(confirmAlwaysEntries.length, 1, "exactly one passkey must have confirm=always");
+    const createdConfirmEntry = passkeysAfterConfirmReg.find(
+      (e) => e.passkey?.credential_id === confirmReg.credId
+    );
+    assert.equal(createdConfirmEntry?.passkey?.confirm, "always", "created passkey must have confirm=always");
     const confirmCredId = confirmReg.credId;
 
     // excludeCredentials must reject an existing credential with InvalidStateError.
@@ -981,7 +1078,7 @@ esac
       "--rp-id",
       "localhost",
       "--confirm",
-      "never",
+      "always",
       "--ttl",
       "60s",
     ]);

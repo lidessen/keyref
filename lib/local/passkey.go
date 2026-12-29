@@ -30,6 +30,9 @@ var (
 	ErrPasskeyRefused = errors.New("passkey private key material cannot be exported, injected, or overwritten")
 	// ErrNotPasskey reports a passkey operation on a non-passkey entry.
 	ErrNotPasskey = errors.New("local item is not a passkey")
+	// ErrPasskeyChanged reports a passkey whose credential ID no longer matches
+	// the identity confirmed by the caller.
+	ErrPasskeyChanged = errors.New("passkey credential identity changed")
 )
 
 // PasskeyMeta stores non-secret WebAuthn metadata inside the encrypted Meta
@@ -365,6 +368,9 @@ func (s *Store) PutPasskey(ctx context.Context, ref string, opts PutPasskeyOptio
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO entries(id,meta,blob) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, blob=excluded.blob", id, metaBlob, blob)
 	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {
@@ -374,9 +380,10 @@ func (s *Store) PutPasskey(ctx context.Context, ref string, opts PutPasskeyOptio
 }
 
 // UpdatePasskeyConfirm changes an existing passkey's confirmation policy in
-// its encrypted Meta. It only rewrites the meta row, never the secret blob,
-// and fails closed on missing, non-passkey, or corrupt entries.
-func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, confirm string) error {
+// its encrypted Meta. It binds the update to expectedCredentialID inside the
+// transaction, cross-validates Meta against the secret blob without rewriting
+// the blob, and fails closed on missing, non-passkey, replaced, or corrupt entries.
+func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, expectedCredentialID, confirm string) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.db == nil {
@@ -386,6 +393,9 @@ func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, confirm string) e
 		return ErrReadOnly
 	}
 	if confirm != PasskeyConfirmNever && confirm != PasskeyConfirmAlways {
+		return ErrInvalidStore
+	}
+	if expectedCredentialID == "" {
 		return ErrInvalidStore
 	}
 	if !ValidRef(ref) {
@@ -403,11 +413,12 @@ func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, confirm string) e
 		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not start a policy update", err)
 	}
 	defer tx.Rollback()
-	var metaBlob []byte
+	var blob, metaBlob []byte
+	var blobLen int64
 	var metaNull bool
 	err = tx.QueryRowContext(ctx,
-		"SELECT substr(meta,1,?),meta IS NULL FROM entries WHERE id = ?",
-		maxMeta+1, id).Scan(&metaBlob, &metaNull)
+		"SELECT substr(blob,1,?),length(blob),substr(meta,1,?),meta IS NULL FROM entries WHERE id = ?",
+		maxValue+29, maxMeta+1, id).Scan(&blob, &blobLen, &metaBlob, &metaNull)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -421,9 +432,32 @@ func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, confirm string) e
 	if err != nil {
 		return err
 	}
+	if m.Ref != ref {
+		return ErrCorruptStore
+	}
 	if m.Type != "passkey" || m.Passkey == nil {
 		return ErrNotPasskey
 	}
+	if m.Passkey.CredentialID != expectedCredentialID {
+		return ErrPasskeyChanged
+	}
+	if blobLen < 28 || blobLen > maxValue+28 {
+		return ErrCorruptStore
+	}
+	aad, err := keycrypto.SecretAAD(s.id, id)
+	if err != nil {
+		return classify(ErrInvalidStore, "", err)
+	}
+	plain, err := keycrypto.OpenBlob(s.key, aad, blob)
+	if err != nil {
+		return classify(ErrCorruptStore, "", err)
+	}
+	defer keycrypto.WipeKey(plain)
+	priv, err := decodeAndValidatePasskey(plain, m)
+	if err != nil {
+		return err
+	}
+	defer keycrypto.WipeKey(priv)
 	if m.Passkey.Confirm == confirm {
 		return nil
 	}
@@ -452,6 +486,9 @@ func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, confirm string) e
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE entries SET meta=? WHERE id=?", sealed, id); err != nil {
 		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not update the policy", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not commit the write", err)

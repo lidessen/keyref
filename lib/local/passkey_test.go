@@ -458,32 +458,45 @@ func TestUpdatePasskeyConfirmLifecycle(t *testing.T) {
 	defer s.Close()
 
 	pk := createTestPasskey(t, passkey.AlgES256, "example.com", "https://example.com")
+	pk2 := createTestPasskey(t, passkey.AlgES256, "example.com", "https://example.com")
+	credID := base64.RawURLEncoding.EncodeToString(pk.CredentialID)
+	credID2 := base64.RawURLEncoding.EncodeToString(pk2.CredentialID)
 	putTestPasskey(t, s, "pk-policy", pk, PasskeyConfirmNever)
+	putTestPasskey(t, s, "pk-replacement", pk2, PasskeyConfirmAlways)
 	if _, err := s.Put(context.Background(), "plain", []byte("synthetic-value"), PutOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", "sometimes"); !errors.Is(err, ErrInvalidStore) {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, "sometimes"); !errors.Is(err, ErrInvalidStore) {
 		t.Fatalf("invalid confirm = %v, want ErrInvalidStore", err)
 	}
-	if err := s.UpdatePasskeyConfirm(context.Background(), "missing", PasskeyConfirmAlways); !errors.Is(err, ErrNotFound) {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", "", PasskeyConfirmAlways); !errors.Is(err, ErrInvalidStore) {
+		t.Fatalf("empty expectedCredentialID = %v, want ErrInvalidStore", err)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "missing", credID, PasskeyConfirmAlways); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing ref = %v, want ErrNotFound", err)
 	}
-	if err := s.UpdatePasskeyConfirm(context.Background(), "plain", PasskeyConfirmAlways); !errors.Is(err, ErrNotPasskey) {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "plain", credID, PasskeyConfirmAlways); !errors.Is(err, ErrNotPasskey) {
 		t.Fatalf("non-passkey ref = %v, want ErrNotPasskey", err)
 	}
-	if err := s.UpdatePasskeyConfirm(context.Background(), "Bad-Ref", PasskeyConfirmAlways); !errors.Is(err, ErrInvalidRef) {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "Bad-Ref", credID, PasskeyConfirmAlways); !errors.Is(err, ErrInvalidRef) {
 		t.Fatalf("invalid ref = %v, want ErrInvalidRef", err)
 	}
 
 	writesBefore := metadataWrites(t, s)
-	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmNever); err != nil {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID2, PasskeyConfirmAlways); !errors.Is(err, ErrPasskeyChanged) {
+		t.Fatalf("mismatched credentialID = %v, want ErrPasskeyChanged", err)
+	}
+	if got := metadataWrites(t, s); got != writesBefore {
+		t.Fatalf("mismatched credentialID changed writes: %d -> %d", writesBefore, got)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmNever); err != nil {
 		t.Fatalf("idempotent update: %v", err)
 	}
 	if got := metadataWrites(t, s); got != writesBefore {
 		t.Fatalf("idempotent update changed writes: %d -> %d", writesBefore, got)
 	}
-	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmAlways); err != nil {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmAlways); err != nil {
 		t.Fatalf("update to always: %v", err)
 	}
 	m, err := s.Stat(context.Background(), "pk-policy")
@@ -493,12 +506,38 @@ func TestUpdatePasskeyConfirmLifecycle(t *testing.T) {
 	if got := metadataWrites(t, s); got != writesBefore+1 {
 		t.Fatalf("update writes = %d, want %d", got, writesBefore+1)
 	}
-	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmNever); err != nil {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmNever); err != nil {
 		t.Fatalf("downgrade to never: %v", err)
 	}
 	m, err = s.Stat(context.Background(), "pk-policy")
 	if err != nil || m.Passkey == nil || m.Passkey.Confirm != PasskeyConfirmNever {
 		t.Fatalf("Stat after downgrade = %+v, %v", m, err)
+	}
+
+	// Simulate a ref swap: replace pk-policy with pk-replacement and verify
+	// updating with pk-policy's original credential ID fails closed.
+	if err := s.Rename(context.Background(), "pk-policy", "pk-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rename(context.Background(), "pk-replacement", "pk-policy"); err != nil {
+		t.Fatal(err)
+	}
+	writesBeforeSwap := metadataWrites(t, s)
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmNever); !errors.Is(err, ErrPasskeyChanged) {
+		t.Fatalf("swapped ref update = %v, want ErrPasskeyChanged", err)
+	}
+	if got := metadataWrites(t, s); got != writesBeforeSwap {
+		t.Fatalf("swapped ref update changed writes: %d -> %d", writesBeforeSwap, got)
+	}
+	m, err = s.Stat(context.Background(), "pk-policy")
+	if err != nil || m.Passkey == nil || m.Passkey.Confirm != PasskeyConfirmAlways {
+		t.Fatalf("swapped replacement policy mutated: %+v, %v", m, err)
+	}
+	if err := s.Rename(context.Background(), "pk-policy", "pk-replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rename(context.Background(), "pk-old", "pk-policy"); err != nil {
+		t.Fatal(err)
 	}
 
 	// Key material and signing remain intact after policy updates.
@@ -520,21 +559,55 @@ func TestUpdatePasskeyConfirmLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ro.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmAlways); !errors.Is(err, ErrReadOnly) {
+	if err := ro.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmAlways); !errors.Is(err, ErrReadOnly) {
 		ro.Close()
 		t.Fatalf("read-only update = %v, want ErrReadOnly", err)
 	}
 	ro.Close()
 
-	// Corrupt passkey meta must fail closed and leave the row untouched.
+	// Swapped blob (Meta<->blob mismatch) must fail closed even when confirm matches.
 	id, err := s.entryID("pk-policy")
 	if err != nil {
 		t.Fatal(err)
 	}
+	idOther, err := s.entryID("pk-replacement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blobOther []byte
+	if err := s.db.QueryRow("SELECT blob FROM entries WHERE id = ?", idOther).Scan(&blobOther); err != nil {
+		t.Fatal(err)
+	}
+	aadOther, _ := keycrypto.SecretAAD(s.id, idOther)
+	plainOther, err := keycrypto.OpenBlob(s.key, aadOther, blobOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keycrypto.WipeKey(plainOther)
+	aadPolicy, _ := keycrypto.SecretAAD(s.id, id)
+	resealedOther, err := keycrypto.SealBlob(s.key, aadPolicy, plainOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var origBlob []byte
+	if err := s.db.QueryRow("SELECT blob FROM entries WHERE id = ?", id).Scan(&origBlob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE entries SET blob = ? WHERE id = ?", resealedOther, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmNever); !errors.Is(err, ErrCorruptStore) {
+		t.Fatalf("mismatched blob update = %v, want ErrCorruptStore", err)
+	}
+	if _, err := s.db.Exec("UPDATE entries SET blob = ? WHERE id = ?", origBlob, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Corrupt passkey meta must fail closed and leave the row untouched.
 	if _, err := s.db.Exec("UPDATE entries SET meta = X'' WHERE id = ?", id); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmAlways); !errors.Is(err, ErrCorruptStore) {
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", credID, PasskeyConfirmAlways); !errors.Is(err, ErrCorruptStore) {
 		t.Fatalf("corrupt meta update = %v, want ErrCorruptStore", err)
 	}
 }

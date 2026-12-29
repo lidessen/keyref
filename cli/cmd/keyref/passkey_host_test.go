@@ -50,6 +50,19 @@ func decodeFrame(t *testing.T, data []byte) nativePasskeyResponse {
 	return resp
 }
 
+func armNeverForTest(t *testing.T, extra ...string) {
+	t.Helper()
+	args := append([]string{"--confirm", local.PasskeyConfirmNever}, extra...)
+	code, out := remoteCommandOutput(t, func() int {
+		return cmdPasskeyArmWithConfirm(args, func(string, time.Duration) error {
+			return nil
+		})
+	})
+	if code != 0 {
+		t.Fatalf("armNeverForTest(%v) exit = %d, out = %s", args, code, out)
+	}
+}
+
 func randomChallengeB64URL(t *testing.T) string {
 	t.Helper()
 	chal := make([]byte, 32)
@@ -229,8 +242,8 @@ func TestPasskeyHostArmCreateGetZeroWriteAndSingleUse(t *testing.T) {
 		t.Fatalf("expired arm got %+v, want not_armed", resp)
 	}
 
-	// Arm for localhost -> create succeeds and consumes the single-use arm token.
-	sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "localhost", "--ttl", "60s")
+	// Arm for localhost with explicit confirm=never -> create succeeds and consumes the single-use arm token.
+	armNeverForTest(t, "--rp-id", "localhost", "--ttl", "60s")
 	resp = handlePasskeyNativePayloadForHome(context.Background(), createReq, p.Dir, os.LookupEnv)
 	if !resp.OK || resp.Op != "create" || resp.Credential == nil || resp.Ref == "" {
 		t.Fatalf("armed create failed: %+v", resp)
@@ -334,7 +347,7 @@ func TestPasskeyHostIgnoresSourcesDefaultAndHonorsLockAndEdDSA(t *testing.T) {
 	t.Setenv(localvault.EnvVault, "remote")
 
 	// Also test EdDSA create + get under remote default.
-	sshTestInvoke(t, nil, 0, "passkey", "arm", "--ttl", "30s")
+	armNeverForTest(t, "--ttl", "30s")
 	createReq, _ := json.Marshal(nativePasskeyRequest{
 		Op:        "create",
 		Origin:    "https://example.com",
@@ -583,5 +596,154 @@ func TestPasskeyHostCreateExcludeCredentialsRejectsExisting(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Fatalf("passkey count = %d, want 1", len(entries))
+	}
+}
+
+func TestPasskeyHostDisconnectAbortsCreateAndAssertion(t *testing.T) {
+	sshTestVault(t)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := p.Dir
+
+	createReq, _ := json.Marshal(nativePasskeyRequest{
+		Op:        "create",
+		Origin:    "https://eof.example",
+		RPID:      "eof.example",
+		Challenge: randomChallengeB64URL(t),
+	})
+
+	// 1. Disconnect before arm consumption must abort without consuming the arm token.
+	sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "eof.example", "--ttl", "60s")
+	preCancelled, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	resp := handlePasskeyNativePayloadForHomeWithOptions(context.Background(), createReq, home, os.LookupEnv, passkeyHostOptions{
+		disconnectCtx: preCancelled,
+	})
+	if resp.OK || resp.Fallback || resp.Error != "NotAllowedError" || resp.Reason != "ceremony_cancelled" {
+		t.Fatalf("pre-disconnected create got %+v, want ceremony_cancelled", resp)
+	}
+	if _, err := os.Stat(passkeyArmPath(home)); err != nil {
+		t.Fatalf("pre-disconnected create consumed arm token: %v", err)
+	}
+
+	// 2. Disconnect after CreateCredential / before PutPasskey must abort without committing.
+	disconnectCreate, cancelCreate := context.WithCancel(context.Background())
+	resp = handlePasskeyNativePayloadForHomeWithOptions(context.Background(), createReq, home, os.LookupEnv, passkeyHostOptions{
+		disconnectCtx: disconnectCreate,
+		beforeCreateCommit: func() {
+			cancelCreate()
+		},
+	})
+	if resp.OK || resp.Fallback || resp.Error != "NotAllowedError" || resp.Reason != "ceremony_cancelled" {
+		t.Fatalf("disconnected-before-commit create got %+v, want ceremony_cancelled", resp)
+	}
+	listOut, _ := sshTestInvoke(t, nil, 0, "passkey", "list", "--json")
+	if strings.Contains(listOut, "eof.example") {
+		t.Fatalf("disconnected-before-commit create committed credential: %s", listOut)
+	}
+
+	// 3. Disconnect after approval / before vault reopen & assertion signing must abort without signing.
+	addTestPasskey(t, p, "eof-pk", "eof.example", local.PasskeyConfirmAlways)
+	getReq, _ := json.Marshal(nativePasskeyRequest{
+		Op:        "get",
+		Origin:    "https://eof.example",
+		RPID:      "eof.example",
+		Challenge: randomChallengeB64URL(t),
+	})
+	disconnectGet, cancelGet := context.WithCancel(context.Background())
+	getResp := handlePasskeyNativePayloadForHomeWithOptions(context.Background(), getReq, home, os.LookupEnv, passkeyHostOptions{
+		disconnectCtx: disconnectGet,
+		confirmer: stubPasskeyConfirmer{fn: func(_ context.Context, _ passkeyConfirmPrompt) (bool, error) {
+			cancelGet()
+			return true, nil
+		}},
+		confirmTimeout: time.Second,
+	})
+	if getResp.OK || getResp.Fallback || getResp.Error != "NotAllowedError" || getResp.Reason != "confirm_cancelled" {
+		t.Fatalf("disconnected-after-approval get got %+v, want confirm_cancelled", getResp)
+	}
+}
+
+func TestPasskeyHostAssertionTOCTOURefSwapRejected(t *testing.T) {
+	sshTestVault(t)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := source.Resolve(p, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Test both with allowCredentials (replacement absent from allowlist) and without.
+	for _, tc := range []struct {
+		name  string
+		allow bool
+	}{
+		{"with-allowCredentials", true},
+		{"without-allowCredentials", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Reset refs per subtest so swap-b is always the chosen entry.
+			s, err := openLocal(p, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Delete(context.Background(), "swap-a")
+			_ = s.Delete(context.Background(), "swap-b")
+			_ = s.Delete(context.Background(), "swap-old")
+			s.Close()
+
+			// Create swap-a (older, confirm=never) then swap-b (newer, confirm=always) so swap-b is chosen.
+			addTestPasskey(t, p, "swap-a", "swap.example", local.PasskeyConfirmNever)
+			time.Sleep(5 * time.Millisecond)
+			addTestPasskey(t, p, "swap-b", "swap.example", local.PasskeyConfirmAlways)
+
+			s, err = openLocal(p, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bMeta, err := s.Stat(context.Background(), "swap-b")
+			if err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+			s.Close()
+
+			var allow []string
+			if tc.allow {
+				allow = []string{bMeta.Passkey.CredentialID}
+			}
+			reqRaw, _ := json.Marshal(nativePasskeyRequest{
+				Op:               "get",
+				Origin:           "https://swap.example",
+				RPID:             "swap.example",
+				Challenge:        randomChallengeB64URL(t),
+				AllowCredentials: allow,
+			})
+
+			resp := handlePasskeyNativePayloadForHomeWithOptions(context.Background(), reqRaw, p.Dir, os.LookupEnv, passkeyHostOptions{
+				confirmer: stubPasskeyConfirmer{fn: func(_ context.Context, _ passkeyConfirmPrompt) (bool, error) {
+					swapVault, err := openLocal(p, spec)
+					if err != nil {
+						return false, err
+					}
+					defer swapVault.Close()
+					if err := swapVault.Rename(context.Background(), "swap-b", "swap-old"); err != nil {
+						return false, err
+					}
+					if err := swapVault.Rename(context.Background(), "swap-a", "swap-b"); err != nil {
+						return false, err
+					}
+					return true, nil
+				}},
+				confirmTimeout: time.Second,
+			})
+			if resp.OK || resp.Fallback || resp.Error != "NotAllowedError" || resp.Reason != "credential_changed" {
+				t.Fatalf("swapped ref assertion got %+v, want NotAllowedError credential_changed", resp)
+			}
+		})
 	}
 }

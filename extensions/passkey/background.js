@@ -284,6 +284,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  // Reject duplicate in-flight request IDs before creating a native port so
+  // every active port remains uniquely tracked and guaranteed to disconnect.
+  if (activePorts.has(key)) {
+    sendResponse(publicResponse(fallback("duplicate_request")));
+    return false;
+  }
+
   // Inject the browser-verified, unforgeable sender.origin; never accept a page origin.
   const senderOrigin = normalizeSenderOrigin(sender.origin);
   if (!senderOrigin) {

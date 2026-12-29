@@ -13,7 +13,22 @@ import (
 	"unicode"
 )
 
-const defaultPasskeyConfirmTimeout = 60 * time.Second
+const (
+	defaultPasskeyConfirmTimeout = 60 * time.Second
+	maxPasskeyDialogRunes        = 600
+)
+
+// darwinConfirmScript is a constant AppleScript passed to osascript -e.
+// Untrusted prompt text is supplied exclusively via argv after "--" so it
+// can never be interpolated into or parsed as AppleScript code.
+const darwinConfirmScript = `on run argv
+  try
+    display dialog (item 1 of argv) with title "Keyref Passkey" buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution
+    return "approved"
+  on error number -128
+    return "denied"
+  end try
+end run`
 
 var (
 	errPasskeyConfirmDenied      = errors.New("passkey confirmation denied")
@@ -70,6 +85,20 @@ func sanitizeDialogText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
 func passkeyDialogText(prompt passkeyConfirmPrompt) string {
 	rp := sanitizeDialogText(prompt.RPName)
 	rpID := sanitizeDialogText(prompt.RPID)
@@ -86,34 +115,43 @@ func passkeyDialogText(prompt passkeyConfirmPrompt) string {
 	if user := sanitizeDialogText(prompt.UserName); user != "" {
 		text += " Account: " + user + "."
 	}
-	if len(text) > 600 {
-		text = text[:600]
+	return truncateRunes(text, maxPasskeyDialogRunes)
+}
+
+func zenityConfirmArgs(prompt passkeyConfirmPrompt) []string {
+	return []string{
+		"--question",
+		"--title=Keyref Passkey",
+		"--no-markup",
+		"--default-cancel",
+		"--text=" + passkeyDialogText(prompt),
 	}
-	return text
+}
+
+func kdialogConfirmArgs(prompt passkeyConfirmPrompt) []string {
+	return []string{
+		"--title=Keyref Passkey",
+		"--yesno=" + passkeyDialogText(prompt),
+	}
+}
+
+func darwinConfirmArgs(prompt passkeyConfirmPrompt) []string {
+	return []string{"-e", darwinConfirmScript, "--", passkeyDialogText(prompt)}
 }
 
 func confirmUnixDialog(ctx context.Context, prompt passkeyConfirmPrompt) (bool, error) {
-	text := passkeyDialogText(prompt)
 	if zenity, err := exec.LookPath("zenity"); err == nil {
-		return runConfirmCommand(ctx, zenity,
-			"--question",
-			"--title=Keyref Passkey",
-			"--no-markup",
-			"--default-cancel",
-			"--text="+text,
-		)
+		return runConfirmCommand(ctx, zenity, zenityConfirmArgs(prompt)...)
 	}
 	if kdialog, err := exec.LookPath("kdialog"); err == nil {
-		return runConfirmCommand(ctx, kdialog,
-			"--title", "Keyref Passkey",
-			"--yesno", text,
-		)
+		return runConfirmCommand(ctx, kdialog, kdialogConfirmArgs(prompt)...)
 	}
 	return false, errPasskeyConfirmUnavailable
 }
 
 func runConfirmCommand(ctx context.Context, name string, args ...string) (bool, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	setConfirmProcessGroup(cmd)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = 2 * time.Second
@@ -132,26 +170,13 @@ func runConfirmCommand(ctx context.Context, name string, args ...string) (bool, 
 	return false, errPasskeyConfirmUnavailable
 }
 
-func appleScriptString(s string) string {
-	s = strings.ReplaceAll(s, "\\", "\\\\")
-	s = strings.ReplaceAll(s, "\"", "\\\"")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return "\"" + s + "\""
-}
-
 func confirmDarwin(ctx context.Context, prompt passkeyConfirmPrompt) (bool, error) {
 	osascript, err := exec.LookPath("osascript")
 	if err != nil {
 		return false, errPasskeyConfirmUnavailable
 	}
-	script := "try\n" +
-		"  display dialog " + appleScriptString(passkeyDialogText(prompt)) +
-		" with title \"Keyref Passkey\" buttons {\"Deny\", \"Approve\"} default button \"Deny\" cancel button \"Deny\" with icon caution\n" +
-		"  return \"approved\"\n" +
-		"on error number -128\n" +
-		"  return \"denied\"\n" +
-		"end try\n"
-	cmd := exec.CommandContext(ctx, osascript, "-e", script)
+	cmd := exec.CommandContext(ctx, osascript, darwinConfirmArgs(prompt)...)
+	setConfirmProcessGroup(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard

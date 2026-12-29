@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lidessen/keyref/cli/internal/config"
 	"github.com/lidessen/keyref/cli/internal/meta"
@@ -333,17 +334,30 @@ func TestPasskeyPolicyRequiresTTYAndUpdatesMetadata(t *testing.T) {
 	sshTestInvoke(t, []byte("plain\n"), 0, "set", "plain-key")
 	sshTestInvoke(t, nil, exitcode.InjectionInvalid, "passkey", "policy", "plain-key", "--confirm", "always")
 
-	// The confirmation prompt helper accepts only an explicit yes and
-	// warns when downgrading from always to never.
+	// The confirmation prompt helper accepts only an explicit yes, displays the
+	// credential identity, and warns when downgrading from always to never.
 	var prompt strings.Builder
-	if err := confirmPasskeyPolicyWithIO(&prompt, strings.NewReader("y\n"), "policy-always", "always", "never"); err != nil {
+	samplePrompt := passkeyPolicyPrompt{
+		Ref:          "policy-always",
+		CredentialID: "cred-id-123",
+		RPID:         "policy.example",
+		UserName:     "alice@policy.example",
+		OldConfirm:   "always",
+		NewConfirm:   "never",
+	}
+	if err := confirmPasskeyPolicyWithIO(&prompt, strings.NewReader("y\n"), samplePrompt); err != nil {
 		t.Fatalf("confirmed downgrade: %v", err)
 	}
-	if !strings.Contains(prompt.String(), "downgrade") {
-		t.Fatalf("downgrade prompt missing warning: %q", prompt.String())
+	promptText := prompt.String()
+	for _, want := range []string{"policy-always", "policy.example", "cred-id-123", "alice@policy.example", "downgrade"} {
+		if !strings.Contains(promptText, want) {
+			t.Fatalf("downgrade prompt missing %q: %q", want, promptText)
+		}
 	}
 	for _, answer := range []string{"\n", "n\n", "no\n", "yes please\n"} {
-		if err := confirmPasskeyPolicyWithIO(&strings.Builder{}, strings.NewReader(answer), "policy-pk", "never", "always"); err == nil {
+		if err := confirmPasskeyPolicyWithIO(&strings.Builder{}, strings.NewReader(answer), passkeyPolicyPrompt{
+			Ref: "policy-pk", CredentialID: "cred-id-123", RPID: "policy.example", OldConfirm: "never", NewConfirm: "always",
+		}); err == nil {
 			t.Fatalf("answer %q must not confirm policy change", answer)
 		}
 	}
@@ -362,9 +376,12 @@ func TestPasskeyArmConfirmPolicyAppliedOnCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	sshTestInvoke(t, nil, 2, "passkey", "arm", "--confirm", "sometimes")
-	out, _ := sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "example.com", "--confirm", "always", "--ttl", "60s", "--json")
-	if !strings.Contains(out, `"confirm":"always"`) {
-		t.Fatalf("arm --confirm receipt missing policy: %s", out)
+	sshTestInvoke(t, nil, 2, "passkey", "arm", "--confirm", "")
+
+	// Omitting --confirm must default to fail-safe confirm=always without a TTY.
+	defaultOut, _ := sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "example.com", "--ttl", "60s", "--json")
+	if !strings.Contains(defaultOut, `"confirm":"always"`) {
+		t.Fatalf("default arm receipt missing confirm=always: %s", defaultOut)
 	}
 	// Stored arm record carries the one-time policy selection.
 	raw, err := os.ReadFile(passkeyArmPath(p.Dir))
@@ -387,12 +404,76 @@ func TestPasskeyArmConfirmPolicyAppliedOnCreate(t *testing.T) {
 	})
 	resp := handlePasskeyNativePayloadForHome(context.Background(), createReq, p.Dir, os.LookupEnv)
 	if !resp.OK || resp.Credential == nil || resp.Ref == "" {
-		t.Fatalf("armed create with confirm=always failed: %+v", resp)
+		t.Fatalf("armed create with default confirm=always failed: %+v", resp)
 	}
 	// Created passkey carries confirm=always in encrypted metadata.
 	listOut, _ := sshTestInvoke(t, nil, 0, "passkey", "list", "--json")
 	if !strings.Contains(listOut, `"confirm":"always"`) {
 		t.Fatalf("created passkey did not keep confirm=always: %s", listOut)
+	}
+
+	// An arm record omitting confirm must also fail safe to confirm=always.
+	legacyRec, _ := json.Marshal(passkeyArmRecord{
+		V:         1,
+		Token:     "legacytoken",
+		RPID:      "legacy.example",
+		CreatedAt: 1,
+		ExpiresAt: 1<<50,
+	})
+	if err := os.WriteFile(passkeyArmPath(p.Dir), legacyRec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	consumed, effectiveConfirm, err := consumePasskeyArm(context.Background(), p.Dir, "legacy.example", time.Now())
+	if err != nil || !consumed || effectiveConfirm != local.PasskeyConfirmAlways {
+		t.Fatalf("consumePasskeyArm legacy record = consumed:%v confirm:%q err:%v", consumed, effectiveConfirm, err)
+	}
+
+	// --confirm never without a controlling terminal must fail with exit 10
+	// and must not write an arm file.
+	out, stderr := sshTestInvoke(t, nil, exitcode.PolicyRejection, "passkey", "arm", "--rp-id", "example.com", "--confirm", "never", "--json")
+	if out != "" || !strings.Contains(stderr, "controlling terminal") {
+		t.Fatalf("arm --confirm never without tty out=%q stderr=%q", out, stderr)
+	}
+	if _, err := os.Stat(passkeyArmPath(p.Dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("arm --confirm never without tty wrote arm file: err=%v", err)
+	}
+
+	// Helper accepts only explicit yes and describes confirm=never.
+	var armPrompt strings.Builder
+	if err := confirmPasskeyArmNeverWithIO(&armPrompt, strings.NewReader("yes\n"), "example.com", defaultPasskeyArmTTL); err != nil {
+		t.Fatalf("confirmed arm never: %v", err)
+	}
+	if !strings.Contains(armPrompt.String(), "confirm=never") || !strings.Contains(armPrompt.String(), "example.com") {
+		t.Fatalf("arm never prompt missing details: %q", armPrompt.String())
+	}
+	for _, answer := range []string{"\n", "n\n", "no\n", "y please\n"} {
+		if err := confirmPasskeyArmNeverWithIO(&strings.Builder{}, strings.NewReader(answer), "example.com", defaultPasskeyArmTTL); err == nil {
+			t.Fatalf("answer %q must not confirm arm --confirm never", answer)
+		}
+	}
+
+	// Declined confirmation leaves no arm file; approved confirmation writes confirm=never.
+	code, _ := remoteCommandOutput(t, func() int {
+		return cmdPasskeyArmWithConfirm([]string{"--rp-id", "example.com", "--confirm", "never", "--json"}, func(string, time.Duration) error {
+			return errors.New("cancelled on terminal")
+		})
+	})
+	if code != exitcode.PolicyRejection {
+		t.Fatalf("declined arm --confirm never exit = %d, want %d", code, exitcode.PolicyRejection)
+	}
+	if _, err := os.Stat(passkeyArmPath(p.Dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("declined arm --confirm never wrote arm file: err=%v", err)
+	}
+	code, armOut := remoteCommandOutput(t, func() int {
+		return cmdPasskeyArmWithConfirm([]string{"--rp-id", "example.com", "--confirm", "never", "--json"}, func(rpID string, ttl time.Duration) error {
+			if rpID != "example.com" || ttl != defaultPasskeyArmTTL {
+				t.Errorf("unexpected arm confirm args: %q %s", rpID, ttl)
+			}
+			return nil
+		})
+	})
+	if code != 0 || !strings.Contains(armOut, `"confirm":"never"`) {
+		t.Fatalf("approved arm --confirm never code=%d out=%s", code, armOut)
 	}
 }
 
@@ -403,19 +484,20 @@ func TestPasskeyPolicyCommandSuccessPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTestPasskey(t, p, "cmd-pk", "cmd.example", local.PasskeyConfirmNever)
+	addTestPasskey(t, p, "swap-pk", "cmd.example", local.PasskeyConfirmAlways)
 
-	var gotRef, gotOld, gotNew string
+	var gotPrompt passkeyPolicyPrompt
 	code, out := remoteCommandOutput(t, func() int {
-		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "always", "--json"}, func(ref, oldConfirm, newConfirm string) error {
-			gotRef, gotOld, gotNew = ref, oldConfirm, newConfirm
+		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "always", "--json"}, func(prompt passkeyPolicyPrompt) error {
+			gotPrompt = prompt
 			return nil
 		})
 	})
 	if code != 0 {
 		t.Fatalf("policy command exit = %d, want 0", code)
 	}
-	if gotRef != "cmd-pk" || gotOld != "never" || gotNew != "always" {
-		t.Fatalf("confirm args = %q %q -> %q", gotRef, gotOld, gotNew)
+	if gotPrompt.Ref != "cmd-pk" || gotPrompt.OldConfirm != "never" || gotPrompt.NewConfirm != "always" || gotPrompt.CredentialID == "" || gotPrompt.RPID != "cmd.example" {
+		t.Fatalf("unexpected confirm prompt: %+v", gotPrompt)
 	}
 	var receipt struct {
 		Action  string `json:"action"`
@@ -436,7 +518,7 @@ func TestPasskeyPolicyCommandSuccessPath(t *testing.T) {
 
 	// A failed terminal confirmation returns exit 10 and leaves policy intact.
 	code, _ = remoteCommandOutput(t, func() int {
-		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "never", "--json"}, func(_, _, _ string) error {
+		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "never", "--json"}, func(passkeyPolicyPrompt) error {
 			return errors.New("cancelled on terminal")
 		})
 	})
@@ -446,5 +528,44 @@ func TestPasskeyPolicyCommandSuccessPath(t *testing.T) {
 	gotOut, _ = sshTestInvoke(t, nil, 0, "passkey", "get", "cmd-pk", "--json")
 	if !strings.Contains(gotOut, `"confirm":"always"`) {
 		t.Fatalf("declined policy updated metadata: %s", gotOut)
+	}
+
+	// TOCTOU: swapping another credential into cmd-pk during confirmation must
+	// fail closed with exit 10 and leave the replacement's policy unchanged.
+	oldStderr := os.Stderr
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = errW
+	code, _ = remoteCommandOutput(t, func() int {
+		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "never", "--json"}, func(passkeyPolicyPrompt) error {
+			spec, err := source.Resolve(p, "local")
+			if err != nil {
+				return err
+			}
+			v, err := openLocal(p, spec)
+			if err != nil {
+				return err
+			}
+			defer v.Close()
+			if err := v.Rename(context.Background(), "cmd-pk", "cmd-pk-orig"); err != nil {
+				return err
+			}
+			return v.Rename(context.Background(), "swap-pk", "cmd-pk")
+		})
+	})
+	_ = errW.Close()
+	os.Stderr = oldStderr
+	errBuf := make([]byte, 4096)
+	n, _ := errR.Read(errBuf)
+	_ = errR.Close()
+	stderr := string(errBuf[:n])
+	if code != exitcode.PolicyRejection || !strings.Contains(stderr, "changed during confirmation") {
+		t.Fatalf("swapped ref policy exit=%d stderr=%q", code, stderr)
+	}
+	swappedOut, _ := sshTestInvoke(t, nil, 0, "passkey", "get", "cmd-pk", "--json")
+	if !strings.Contains(swappedOut, `"confirm":"always"`) {
+		t.Fatalf("swapped replacement policy was downgraded: %s", swappedOut)
 	}
 }

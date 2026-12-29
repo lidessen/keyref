@@ -178,11 +178,20 @@ func cmdPasskeyGet(args []string) int {
 	return printEntry(&e, *jsonOut)
 }
 
+type passkeyPolicyPrompt struct {
+	Ref          string
+	CredentialID string
+	RPID         string
+	UserName     string
+	OldConfirm   string
+	NewConfirm   string
+}
+
 func cmdPasskeyPolicy(args []string) int {
 	return cmdPasskeyPolicyWithConfirm(args, confirmPasskeyPolicyChange)
 }
 
-func cmdPasskeyPolicyWithConfirm(args []string, confirmFn func(ref, oldConfirm, newConfirm string) error) int {
+func cmdPasskeyPolicyWithConfirm(args []string, confirmFn func(passkeyPolicyPrompt) error) int {
 	fs := flag.NewFlagSet("passkey policy", flag.ContinueOnError)
 	sourceName := fs.String("vault", "", "local vault to operate on")
 	confirm := fs.String("confirm", "", "confirmation policy (always or never)")
@@ -236,15 +245,24 @@ func cmdPasskeyPolicyWithConfirm(args []string, confirmFn func(ref, oldConfirm, 
 	if m.Type != "passkey" || m.Passkey == nil {
 		return fatalf(exitcode.InjectionInvalid, "ref %q is not a passkey", ref)
 	}
-	oldConfirm := m.Passkey.Confirm
-	if err := confirmFn(ref, oldConfirm, *confirm); err != nil {
+	prompt := passkeyPolicyPrompt{
+		Ref:          ref,
+		CredentialID: m.Passkey.CredentialID,
+		RPID:         m.Passkey.RPID,
+		UserName:     m.Passkey.UserName,
+		OldConfirm:   m.Passkey.Confirm,
+		NewConfirm:   *confirm,
+	}
+	if err := confirmFn(prompt); err != nil {
 		return fatalf(exitcode.PolicyRejection, "%v", err)
 	}
-	switch err := vault.UpdatePasskeyConfirm(context.Background(), ref, *confirm); {
+	switch err := vault.UpdatePasskeyConfirm(context.Background(), ref, prompt.CredentialID, *confirm); {
 	case errors.Is(err, local.ErrNotFound):
 		return fatalf(exitcode.UnknownRef, "unknown ref %q in source %q", ref, spec.Name)
 	case errors.Is(err, local.ErrNotPasskey):
 		return fatalf(exitcode.InjectionInvalid, "ref %q is not a passkey", ref)
+	case errors.Is(err, local.ErrPasskeyChanged):
+		return fatalf(exitcode.PolicyRejection, "passkey %q changed during confirmation; policy update aborted", ref)
 	case err != nil:
 		return fatalf(1, "could not update passkey policy for %q: %v", ref, err)
 	}
@@ -269,18 +287,22 @@ func cmdPasskeyPolicyWithConfirm(args []string, confirmFn func(ref, oldConfirm, 
 // confirmPasskeyPolicyChange requires an explicit yes on the controlling
 // terminal before any passkey confirmation policy is modified. There is no
 // flag or environment variable that skips it.
-func confirmPasskeyPolicyChange(ref, oldConfirm, newConfirm string) error {
+func confirmPasskeyPolicyChange(prompt passkeyPolicyPrompt) error {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("changing a passkey confirmation policy requires a controlling terminal to confirm: %v", err)
 	}
 	defer tty.Close()
-	return confirmPasskeyPolicyWithIO(tty, tty, ref, oldConfirm, newConfirm)
+	return confirmPasskeyPolicyWithIO(tty, tty, prompt)
 }
 
-func confirmPasskeyPolicyWithIO(w io.Writer, r io.Reader, ref, oldConfirm, newConfirm string) error {
-	detail := fmt.Sprintf("change confirmation policy for passkey %q from %s to %s", ref, oldConfirm, newConfirm)
-	if oldConfirm == local.PasskeyConfirmAlways && newConfirm == local.PasskeyConfirmNever {
+func confirmPasskeyPolicyWithIO(w io.Writer, r io.Reader, prompt passkeyPolicyPrompt) error {
+	identity := fmt.Sprintf("rpId=%s, credentialId=%s", prompt.RPID, prompt.CredentialID)
+	if prompt.UserName != "" {
+		identity += fmt.Sprintf(", user=%s", prompt.UserName)
+	}
+	detail := fmt.Sprintf("change confirmation policy for passkey %q (%s) from %s to %s", prompt.Ref, identity, prompt.OldConfirm, prompt.NewConfirm)
+	if prompt.OldConfirm == local.PasskeyConfirmAlways && prompt.NewConfirm == local.PasskeyConfirmNever {
 		detail += " (downgrade: assertions will no longer require OS confirmation)"
 	}
 	if _, err := fmt.Fprintf(w, "%s? [y/N] ", detail); err != nil {

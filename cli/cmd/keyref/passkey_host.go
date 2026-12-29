@@ -127,8 +127,13 @@ type passkeyHostOptions struct {
 	confirmer      passkeyConfirmer
 	confirmTimeout time.Duration
 	// disconnectCtx is cancelled when stdin reaches EOF (client aborted or
-	// tab closed). Confirmation watches it to kill the native dialog.
+	// tab closed). The host derives a single ceremony context from it so
+	// confirmation, arm consumption, credential commit, vault reopen, and
+	// assertion signing all abort on disconnect.
 	disconnectCtx context.Context
+	// beforeCreateCommit is an optional test hook run right before
+	// PutPasskey to simulate disconnect/cancellation before commit.
+	beforeCreateCommit func()
 }
 
 func defaultPasskeyHostOptions() passkeyHostOptions {
@@ -139,8 +144,9 @@ func defaultPasskeyHostOptions() passkeyHostOptions {
 }
 
 var (
-	errPasskeyLockedDuring  = errors.New("passkey vault locked during operation")
-	errPasskeyConfirmNeeded = errors.New("passkey confirmation required")
+	errPasskeyLockedDuring    = errors.New("passkey vault locked during operation")
+	errPasskeyConfirmNeeded   = errors.New("passkey confirmation required")
+	errPasskeyIdentityChanged = errors.New("passkey credential identity changed during confirmation")
 )
 
 func isValidExtensionID(id string) bool {
@@ -236,20 +242,23 @@ func runPasskeyNativeHostWithOptions(args []string, stdin io.Reader, stdout io.W
 		return 1
 	}
 	// A native messaging port keeps stdin open until the extension
-	// disconnects. Watch it so an aborted ceremony or closed tab cancels an
-	// in-flight OS confirmation and kills its dialog process immediately.
+	// disconnects. Watch it so an aborted ceremony or closed tab cancels the
+	// entire ceremony context (dialog, arm consumption, commit, reopen, sign).
+	ceremonyCtx := context.Background()
 	if f, ok := stdin.(*os.File); ok {
 		disconnectCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		opts.disconnectCtx = disconnectCtx
+		ceremonyCtx = disconnectCtx
 		go func() {
 			var b [1]byte
 			_, _ = f.Read(b[:])
 			cancel()
 		}()
 	}
-	resp := handlePasskeyNativePayloadWithOptions(context.Background(), raw, os.LookupEnv, opts)
-	if opts.disconnectCtx != nil && opts.disconnectCtx.Err() != nil && resp.Reason == "confirm_cancelled" {
+	resp := handlePasskeyNativePayloadWithOptions(ceremonyCtx, raw, os.LookupEnv, opts)
+	if opts.disconnectCtx != nil && opts.disconnectCtx.Err() != nil &&
+		(resp.Reason == "confirm_cancelled" || resp.Reason == "ceremony_cancelled") {
 		// The client already disconnected; emit nothing and exit cleanly.
 		return 0
 	}
@@ -275,7 +284,22 @@ func handlePasskeyNativePayloadForHome(ctx context.Context, raw []byte, home str
 	return handlePasskeyNativePayloadForHomeWithOptions(ctx, raw, home, lookup, defaultPasskeyHostOptions())
 }
 
+func isCeremonyCancelled(ctx context.Context, opts passkeyHostOptions) bool {
+	return ctx.Err() != nil || (opts.disconnectCtx != nil && opts.disconnectCtx.Err() != nil)
+}
+
 func handlePasskeyNativePayloadForHomeWithOptions(ctx context.Context, raw []byte, home string, lookup func(string) (string, bool), hostOpts passkeyHostOptions) nativePasskeyResponse {
+	ceremonyCtx := ctx
+	if hostOpts.disconnectCtx != nil && hostOpts.disconnectCtx != ctx {
+		if ctx.Done() == nil {
+			ceremonyCtx = hostOpts.disconnectCtx
+		} else {
+			var cancel context.CancelFunc
+			ceremonyCtx, cancel = mergeContexts(ctx, hostOpts.disconnectCtx)
+			defer cancel()
+		}
+	}
+
 	// Always fail closed immediately while `keyref lock` is active, before
 	// inspecting the vault or touching any arm file.
 	if localvault.IsLocked(home) {
@@ -310,6 +334,9 @@ func handlePasskeyNativePayloadForHomeWithOptions(ctx context.Context, raw []byt
 	if err := validateBase64URLNonEmpty(req.Challenge); err != nil {
 		return nativeFallback("invalid_request")
 	}
+	if isCeremonyCancelled(ceremonyCtx, hostOpts) {
+		return nativeRejected("NotAllowedError", "ceremony_cancelled")
+	}
 
 	// Explicitly bind to <home>/local.db so sources.json default remote/sync
 	// settings and KEYREF_VAULT never affect the passkey host.
@@ -321,9 +348,9 @@ func handlePasskeyNativePayloadForHomeWithOptions(ctx context.Context, raw []byt
 
 	switch req.Op {
 	case "get":
-		return handlePasskeyGet(ctx, opts, req, normRPID, normOrigin, hostOpts)
+		return handlePasskeyGet(ceremonyCtx, opts, req, normRPID, normOrigin, hostOpts)
 	case "create":
-		return handlePasskeyCreate(ctx, opts, req, normRPID, normOrigin)
+		return handlePasskeyCreate(ceremonyCtx, opts, req, normRPID, normOrigin, hostOpts)
 	default:
 		return nativeFallback("invalid_request")
 	}
@@ -388,6 +415,9 @@ func handlePasskeyGet(ctx context.Context, vaultOpts localvault.Options, req nat
 		return candidates[i].Ref < candidates[j].Ref
 	})
 	chosen := candidates[0]
+	chosenRef := chosen.Ref
+	chosenCredID := chosen.Passkey.CredentialID
+	chosenRPID := chosen.Passkey.RPID
 	confirmed := false
 	if chosen.Passkey.Confirm == local.PasskeyConfirmAlways {
 		// Drop the vault handle and its derived keys while the human decides,
@@ -397,14 +427,8 @@ func handlePasskeyGet(ctx context.Context, vaultOpts localvault.Options, req nat
 		}
 		vaultClosed = true
 
-		confirmParent := ctx
-		if hostOpts.disconnectCtx != nil {
-			var cancel context.CancelFunc
-			confirmParent, cancel = mergeContexts(ctx, hostOpts.disconnectCtx)
-			defer cancel()
-		}
-		ok, err := askPasskeyConfirmation(confirmParent, hostOpts.confirmer, hostOpts.confirmTimeout, passkeyConfirmPrompt{
-			RPID:     chosen.Passkey.RPID,
+		ok, err := askPasskeyConfirmation(ctx, hostOpts.confirmer, hostOpts.confirmTimeout, passkeyConfirmPrompt{
+			RPID:     chosenRPID,
 			RPName:   chosen.Passkey.RPName,
 			Origin:   normOrigin,
 			UserName: chosen.Passkey.UserName,
@@ -425,6 +449,9 @@ func handlePasskeyGet(ctx context.Context, vaultOpts localvault.Options, req nat
 			return nativeRejected("NotAllowedError", "confirm_denied")
 		}
 		confirmed = true
+		if isCeremonyCancelled(ctx, hostOpts) {
+			return nativeRejected("NotAllowedError", "confirm_cancelled")
+		}
 		if localvault.IsLocked(vaultOpts.Home) {
 			return nativeFallback("locked")
 		}
@@ -437,14 +464,31 @@ func handlePasskeyGet(ctx context.Context, vaultOpts localvault.Options, req nat
 		}
 		vaultClosed = false
 	}
+	if isCeremonyCancelled(ctx, hostOpts) {
+		if confirmed {
+			return nativeRejected("NotAllowedError", "confirm_cancelled")
+		}
+		return nativeRejected("NotAllowedError", "ceremony_cancelled")
+	}
 	if localvault.IsLocked(vaultOpts.Home) {
 		return nativeFallback("locked")
 	}
 
 	var assertRes *passkey.AssertResult
-	err = vault.SignPasskey(ctx, chosen.Ref, func(meta local.PasskeyMeta, signer crypto.Signer) error {
+	err = vault.SignPasskey(ctx, chosenRef, func(meta local.PasskeyMeta, signer crypto.Signer) error {
+		if isCeremonyCancelled(ctx, hostOpts) {
+			return context.Canceled
+		}
 		if localvault.IsLocked(vaultOpts.Home) {
 			return errPasskeyLockedDuring
+		}
+		if meta.CredentialID != chosenCredID || !strings.EqualFold(meta.RPID, chosenRPID) {
+			return errPasskeyIdentityChanged
+		}
+		if allowed != nil {
+			if _, ok := allowed[meta.CredentialID]; !ok {
+				return errPasskeyIdentityChanged
+			}
 		}
 		if meta.Confirm == local.PasskeyConfirmAlways && !confirmed {
 			return errPasskeyConfirmNeeded
@@ -474,8 +518,17 @@ func handlePasskeyGet(ctx context.Context, vaultOpts localvault.Options, req nat
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			if confirmed {
+				return nativeRejected("NotAllowedError", "confirm_cancelled")
+			}
+			return nativeRejected("NotAllowedError", "ceremony_cancelled")
 		case errors.Is(err, errPasskeyLockedDuring):
 			return nativeFallback("locked")
+		case errors.Is(err, errPasskeyIdentityChanged):
+			return nativeRejected("NotAllowedError", "credential_changed")
+		case errors.Is(err, local.ErrNotFound) && confirmed:
+			return nativeRejected("NotAllowedError", "credential_changed")
 		case errors.Is(err, errPasskeyConfirmNeeded):
 			return nativeRejected("NotAllowedError", "confirm_required")
 		default:
@@ -508,7 +561,7 @@ func handlePasskeyGet(ctx context.Context, vaultOpts localvault.Options, req nat
 	}
 }
 
-func handlePasskeyCreate(ctx context.Context, opts localvault.Options, req nativePasskeyRequest, normRPID, normOrigin string) nativePasskeyResponse {
+func handlePasskeyCreate(ctx context.Context, opts localvault.Options, req nativePasskeyRequest, normRPID, normOrigin string, hostOpts passkeyHostOptions) nativePasskeyResponse {
 	alg, ok := selectPasskeyAlgorithm(req.Algs)
 	if !ok {
 		return nativeFallback("unsupported")
@@ -546,11 +599,25 @@ func handlePasskeyCreate(ctx context.Context, opts localvault.Options, req nativ
 		excluded[base64.RawURLEncoding.EncodeToString(rawID)] = struct{}{}
 	}
 
+	// Check ceremony cancellation before consuming the single-use arm token.
+	if isCeremonyCancelled(ctx, hostOpts) {
+		return nativeRejected("NotAllowedError", "ceremony_cancelled")
+	}
+
 	// Invariant 5: create() must never silently hijack native registration.
 	// Require and atomically consume an explicit short-lived single-use arm token.
-	armed, armConfirm, err := consumePasskeyArm(opts.Home, normRPID, time.Now())
-	if err != nil || !armed {
+	armed, armConfirm, err := consumePasskeyArm(ctx, opts.Home, normRPID, time.Now())
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nativeRejected("NotAllowedError", "ceremony_cancelled")
+		}
 		return nativeFallback("not_armed")
+	}
+	if !armed {
+		return nativeFallback("not_armed")
+	}
+	if isCeremonyCancelled(ctx, hostOpts) {
+		return nativeRejected("NotAllowedError", "ceremony_cancelled")
 	}
 
 	vault, err := localvault.Open(opts)
@@ -565,6 +632,9 @@ func handlePasskeyCreate(ctx context.Context, opts localvault.Options, req nativ
 	if len(excluded) > 0 {
 		entries, err := vault.List(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nativeRejected("NotAllowedError", "ceremony_cancelled")
+			}
 			return nativeFallback("vault_unavailable")
 		}
 		for _, m := range entries {
@@ -605,6 +675,12 @@ func handlePasskeyCreate(ctx context.Context, opts localvault.Options, req nativ
 	if userName != "" {
 		desc = "Passkey for " + normRPID + " (" + userName + ")"
 	}
+	if hostOpts.beforeCreateCommit != nil {
+		hostOpts.beforeCreateCommit()
+	}
+	if isCeremonyCancelled(ctx, hostOpts) {
+		return nativeRejected("NotAllowedError", "ceremony_cancelled")
+	}
 	if _, err := vault.PutPasskey(ctx, ref, local.PutPasskeyOptions{
 		Description:  desc,
 		CredentialID: res.CredentialID,
@@ -617,6 +693,9 @@ func handlePasskeyCreate(ctx context.Context, opts localvault.Options, req nativ
 		PrivateKey:   res.PrivateKey,
 		Confirm:      armConfirm,
 	}); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nativeRejected("NotAllowedError", "ceremony_cancelled")
+		}
 		return nativeFallback("vault_unavailable")
 	}
 
@@ -703,7 +782,10 @@ func passkeyArmPath(home string) string {
 	return filepath.Join(home, passkeyArmFileName)
 }
 
-func consumePasskeyArm(home, rpID string, now time.Time) (bool, string, error) {
+func consumePasskeyArm(ctx context.Context, home, rpID string, now time.Time) (bool, string, error) {
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
 	path := passkeyArmPath(home)
 	// Avoid creating the advisory lock file when not armed.
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -715,6 +797,9 @@ func consumePasskeyArm(home, rpID string, now time.Time) (bool, string, error) {
 	var consumed bool
 	var confirm string
 	err := atomicfile.WithLock(path, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -756,7 +841,11 @@ func consumePasskeyArm(home, rpID string, now time.Time) (bool, string, error) {
 		}
 		confirm = rec.Confirm
 		if confirm == "" {
-			confirm = local.PasskeyConfirmNever
+			// Fail safe: an arm record without an explicit policy always confirms.
+			confirm = local.PasskeyConfirmAlways
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		// Single-use: remove before generating/saving the credential so
 		// concurrent or replayed create() calls cannot reuse it.
@@ -774,16 +863,47 @@ func consumePasskeyArm(home, rpID string, now time.Time) (bool, string, error) {
 
 // ---- keyref passkey arm ----
 
+func confirmPasskeyArmNever(rpID string, ttl time.Duration) error {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("arming a passkey with --confirm never requires a controlling terminal to confirm: %v", err)
+	}
+	defer tty.Close()
+	return confirmPasskeyArmNeverWithIO(tty, tty, rpID, ttl)
+}
+
+func confirmPasskeyArmNeverWithIO(w io.Writer, r io.Reader, rpID string, ttl time.Duration) error {
+	scope := "any RP"
+	if rpID != "" {
+		scope = fmt.Sprintf("rpId=%s", rpID)
+	}
+	if _, err := fmt.Fprintf(w, "arm one-time passkey creation for %s (ttl=%s) with confirm=never (assertions will not require OS confirmation)? [y/N] ", scope, ttl); err != nil {
+		return fmt.Errorf("could not write the confirmation prompt: %v", err)
+	}
+	answer, err := readConfirmLine(r)
+	if err != nil {
+		return fmt.Errorf("could not read the confirmation: %v", err)
+	}
+	if !confirmed(answer) {
+		return errors.New("passkey arm with confirm=never cancelled: no confirmation on the controlling terminal")
+	}
+	return nil
+}
+
 func cmdPasskeyArm(args []string) int {
+	return cmdPasskeyArmWithConfirm(args, confirmPasskeyArmNever)
+}
+
+func cmdPasskeyArmWithConfirm(args []string, confirmNeverFn func(rpID string, ttl time.Duration) error) int {
 	fs := flag.NewFlagSet("passkey arm", flag.ContinueOnError)
 	rpID := fs.String("rp-id", "", "optional RP ID restriction")
 	ttl := fs.Duration("ttl", defaultPasskeyArmTTL, "authorization lifetime (max 5m)")
-	confirm := fs.String("confirm", "", "confirmation policy for the created passkey (always or never; default never)")
+	confirm := fs.String("confirm", local.PasskeyConfirmAlways, "confirmation policy for the created passkey (always or never)")
 	disarm := fs.Bool("disarm", false, "revoke any pending passkey creation authorization")
 	jsonOut := fs.Bool("json", false, "output compact JSON")
 	doc := commandHelp{
 		args:    "[--rp-id RPID] [--ttl DURATION] [--confirm always|never] [--disarm] [--json]",
-		summary: "Authorize one short-lived passkey creation in the local vault via the browser host.",
+		summary: "Authorize one short-lived passkey creation in the local vault via the browser host. Defaults to --confirm always; --confirm never requires controlling-terminal confirmation.",
 		groups: []flagGroup{
 			{"Authorization", []string{"rp-id RPID", "ttl DURATION", "confirm always|never", "disarm"}},
 			{"Output", []string{"json"}},
@@ -791,7 +911,7 @@ func cmdPasskeyArm(args []string) int {
 		examples: []string{
 			"keyref passkey arm",
 			"keyref passkey arm --rp-id example.com --ttl 60s",
-			"keyref passkey arm --rp-id example.com --confirm always",
+			"keyref passkey arm --rp-id example.com --confirm never",
 			"keyref passkey arm --disarm",
 		},
 	}
@@ -821,7 +941,7 @@ func cmdPasskeyArm(args []string) int {
 		return usageError("passkey arm", "--ttl must be between 1ms and %s", maxPasskeyArmTTL)
 	}
 	armConfirm := *confirm
-	if armConfirm != "" && armConfirm != local.PasskeyConfirmAlways && armConfirm != local.PasskeyConfirmNever {
+	if armConfirm != local.PasskeyConfirmAlways && armConfirm != local.PasskeyConfirmNever {
 		return usageError("passkey arm", "--confirm must be always or never")
 	}
 	normRP := strings.ToLower(strings.TrimSpace(*rpID))
@@ -835,6 +955,11 @@ func cmdPasskeyArm(args []string) int {
 	}
 	if localvault.IsLocked(p.Dir) {
 		return fatalf(exitcode.SessionLocked, "%v", errLocalLocked)
+	}
+	if armConfirm == local.PasskeyConfirmNever {
+		if err := confirmNeverFn(normRP, *ttl); err != nil {
+			return fatalf(exitcode.PolicyRejection, "%v", err)
+		}
 	}
 
 	var tokenBytes [16]byte
@@ -860,9 +985,6 @@ func cmdPasskeyArm(args []string) int {
 		return fatalf(1, "could not write arm authorization: %v", err)
 	}
 	effectiveConfirm := armConfirm
-	if effectiveConfirm == "" {
-		effectiveConfirm = local.PasskeyConfirmNever
-	}
 	if *jsonOut {
 		out := struct {
 			Action    string `json:"action"`
