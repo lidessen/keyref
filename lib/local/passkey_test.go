@@ -449,6 +449,96 @@ func TestPasskeyGuard5_ImportAndPutProtectPasskeys(t *testing.T) {
 	}
 }
 
+func TestUpdatePasskeyConfirmLifecycle(t *testing.T) {
+	path := pathForTest(t)
+	s, err := Create(path, keyForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	pk := createTestPasskey(t, passkey.AlgES256, "example.com", "https://example.com")
+	putTestPasskey(t, s, "pk-policy", pk, PasskeyConfirmNever)
+	if _, err := s.Put(context.Background(), "plain", []byte("synthetic-value"), PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", "sometimes"); !errors.Is(err, ErrInvalidStore) {
+		t.Fatalf("invalid confirm = %v, want ErrInvalidStore", err)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "missing", PasskeyConfirmAlways); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing ref = %v, want ErrNotFound", err)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "plain", PasskeyConfirmAlways); !errors.Is(err, ErrNotPasskey) {
+		t.Fatalf("non-passkey ref = %v, want ErrNotPasskey", err)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "Bad-Ref", PasskeyConfirmAlways); !errors.Is(err, ErrInvalidRef) {
+		t.Fatalf("invalid ref = %v, want ErrInvalidRef", err)
+	}
+
+	writesBefore := metadataWrites(t, s)
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmNever); err != nil {
+		t.Fatalf("idempotent update: %v", err)
+	}
+	if got := metadataWrites(t, s); got != writesBefore {
+		t.Fatalf("idempotent update changed writes: %d -> %d", writesBefore, got)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmAlways); err != nil {
+		t.Fatalf("update to always: %v", err)
+	}
+	m, err := s.Stat(context.Background(), "pk-policy")
+	if err != nil || m.Passkey == nil || m.Passkey.Confirm != PasskeyConfirmAlways {
+		t.Fatalf("Stat after update = %+v, %v", m, err)
+	}
+	if got := metadataWrites(t, s); got != writesBefore+1 {
+		t.Fatalf("update writes = %d, want %d", got, writesBefore+1)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmNever); err != nil {
+		t.Fatalf("downgrade to never: %v", err)
+	}
+	m, err = s.Stat(context.Background(), "pk-policy")
+	if err != nil || m.Passkey == nil || m.Passkey.Confirm != PasskeyConfirmNever {
+		t.Fatalf("Stat after downgrade = %+v, %v", m, err)
+	}
+
+	// Key material and signing remain intact after policy updates.
+	sigChal := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef"))
+	if err := s.SignPasskey(context.Background(), "pk-policy", func(pm PasskeyMeta, signer crypto.Signer) error {
+		_, err := passkey.SignAssertion(passkey.AssertRequest{
+			CredentialID: pk.CredentialID,
+			RPID:         pm.RPID,
+			Origin:       "https://example.com",
+			Challenge:    sigChal,
+			Algorithm:    pm.Algorithm,
+		}, signer)
+		return err
+	}); err != nil {
+		t.Fatalf("SignPasskey after policy update: %v", err)
+	}
+
+	ro, err := OpenReadOnly(path, keyForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ro.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmAlways); !errors.Is(err, ErrReadOnly) {
+		ro.Close()
+		t.Fatalf("read-only update = %v, want ErrReadOnly", err)
+	}
+	ro.Close()
+
+	// Corrupt passkey meta must fail closed and leave the row untouched.
+	id, err := s.entryID("pk-policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE entries SET meta = X'' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdatePasskeyConfirm(context.Background(), "pk-policy", PasskeyConfirmAlways); !errors.Is(err, ErrCorruptStore) {
+		t.Fatalf("corrupt meta update = %v, want ErrCorruptStore", err)
+	}
+}
+
 func TestPasskeyGuard6_RenameAndOpenMetaCrossValidation(t *testing.T) {
 	path := pathForTest(t)
 	s, err := Create(path, keyForTest())

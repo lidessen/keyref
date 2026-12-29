@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -186,12 +187,20 @@ func ValidateRPIDOrigin(rpID, origin string) (normalizedRPID, normalizedOrigin s
 	}
 	port := u.Port()
 	if port != "" {
-		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", "", ErrInvalidOrigin
+		}
+		canonicalPort := strconv.Itoa(n)
+		if (scheme == "https" && canonicalPort == "443") || (scheme == "http" && canonicalPort == "80") {
 			normalizedOrigin = scheme + "://" + host
 		} else {
-			normalizedOrigin = scheme + "://" + host + ":" + port
+			normalizedOrigin = scheme + "://" + host + ":" + canonicalPort
 		}
 	} else {
+		if strings.HasSuffix(u.Host, ":") {
+			return "", "", ErrInvalidOrigin
+		}
 		normalizedOrigin = scheme + "://" + host
 	}
 	return normRP, normalizedOrigin, nil

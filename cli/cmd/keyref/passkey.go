@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/lidessen/keyref/cli/internal/config"
@@ -16,15 +19,15 @@ import (
 
 func passkeyRootHelp() commandHelp {
 	return commandHelp{
-		args:     "<list|get|rename|delete|arm|install-host>",
+		args:     "<list|get|policy|rename|delete|arm|install-host>",
 		summary:  "Inspect and manage local passkey metadata and browser host. Private keys never leave the local vault.",
-		examples: []string{"keyref passkey list", "keyref passkey get github-passkey --json", "keyref passkey arm --rp-id example.com", "keyref passkey install-host --browser chromium"},
+		examples: []string{"keyref passkey list", "keyref passkey get github-passkey --json", "keyref passkey policy github-passkey --confirm always", "keyref passkey arm --rp-id example.com", "keyref passkey install-host --browser chromium"},
 	}
 }
 
 func cmdPasskey(args []string) int {
 	if len(args) == 0 {
-		return usageError("passkey", "missing command (expected list, get, rename, delete, arm, or install-host)")
+		return usageError("passkey", "missing command (expected list, get, policy, rename, delete, arm, or install-host)")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -36,6 +39,8 @@ func cmdPasskey(args []string) int {
 		return cmdPasskeyList(rest)
 	case "get":
 		return cmdPasskeyGet(rest)
+	case "policy":
+		return cmdPasskeyPolicy(rest)
 	case "rename":
 		return cmdPasskeyRename(rest)
 	case "delete":
@@ -48,7 +53,7 @@ func cmdPasskey(args []string) int {
 		if strings.HasPrefix(cmd, "-") {
 			return usageError("passkey", "unknown flag: %s", cmd)
 		}
-		return usageError("passkey", "unknown command %q (expected list, get, rename, delete, arm, or install-host)", cmd)
+		return usageError("passkey", "unknown command %q (expected list, get, policy, rename, delete, arm, or install-host)", cmd)
 	}
 }
 
@@ -171,6 +176,124 @@ func cmdPasskeyGet(args []string) int {
 		return fatalf(1, "%v", err)
 	}
 	return printEntry(&e, *jsonOut)
+}
+
+func cmdPasskeyPolicy(args []string) int {
+	return cmdPasskeyPolicyWithConfirm(args, confirmPasskeyPolicyChange)
+}
+
+func cmdPasskeyPolicyWithConfirm(args []string, confirmFn func(ref, oldConfirm, newConfirm string) error) int {
+	fs := flag.NewFlagSet("passkey policy", flag.ContinueOnError)
+	sourceName := fs.String("vault", "", "local vault to operate on")
+	confirm := fs.String("confirm", "", "confirmation policy (always or never)")
+	jsonOut := fs.Bool("json", false, "output compact JSON")
+	doc := commandHelp{
+		args:    "<ref> --confirm always|never [--vault NAME] [--json]",
+		summary: "Change a local passkey's confirmation policy. Requires confirmation on the controlling terminal; the policy stays inside encrypted metadata.",
+		groups: []flagGroup{
+			{"Policy", []string{"confirm always|never"}},
+			{"Vault", []string{"vault NAME"}},
+			{"Output", []string{"json"}},
+		},
+		examples: []string{
+			"keyref passkey policy github-passkey --confirm always",
+			"keyref passkey policy github-passkey --confirm never",
+		},
+	}
+	if handleHelp(fs, doc, args) {
+		return 0
+	}
+	rest, err := parseArgs(fs, args)
+	if err != nil {
+		return parseError("passkey policy", err)
+	}
+	if len(rest) == 0 {
+		return usageError("passkey policy", "missing required argument <ref>")
+	}
+	if len(rest) > 1 {
+		return usageError("passkey policy", "unexpected argument %q", rest[1])
+	}
+	if *confirm != local.PasskeyConfirmAlways && *confirm != local.PasskeyConfirmNever {
+		return usageError("passkey policy", "--confirm must be always or never")
+	}
+	ref := rest[0]
+	p, spec, code := resolveLocalPasskeyVault("passkey policy", *sourceName, false)
+	if code != 0 {
+		return code
+	}
+	vault, err := openLocal(p, spec)
+	if err != nil {
+		return localOpenError(err)
+	}
+	defer vault.Close()
+	m, err := vault.Stat(context.Background(), ref)
+	if errors.Is(err, local.ErrNotFound) {
+		return fatalf(exitcode.UnknownRef, "unknown ref %q in source %q", ref, spec.Name)
+	}
+	if err != nil {
+		return fatalf(1, "could not read %q: %v", ref, err)
+	}
+	if m.Type != "passkey" || m.Passkey == nil {
+		return fatalf(exitcode.InjectionInvalid, "ref %q is not a passkey", ref)
+	}
+	oldConfirm := m.Passkey.Confirm
+	if err := confirmFn(ref, oldConfirm, *confirm); err != nil {
+		return fatalf(exitcode.PolicyRejection, "%v", err)
+	}
+	switch err := vault.UpdatePasskeyConfirm(context.Background(), ref, *confirm); {
+	case errors.Is(err, local.ErrNotFound):
+		return fatalf(exitcode.UnknownRef, "unknown ref %q in source %q", ref, spec.Name)
+	case errors.Is(err, local.ErrNotPasskey):
+		return fatalf(exitcode.InjectionInvalid, "ref %q is not a passkey", ref)
+	case err != nil:
+		return fatalf(1, "could not update passkey policy for %q: %v", ref, err)
+	}
+	if *jsonOut {
+		out := struct {
+			Action  string `json:"action"`
+			Vault   string `json:"vault"`
+			Ref     string `json:"ref"`
+			Confirm string `json:"confirm"`
+		}{Action: "policy", Vault: spec.Name, Ref: ref, Confirm: *confirm}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(out); err != nil {
+			return fatalf(1, "%v", err)
+		}
+		return 0
+	}
+	fmt.Printf("Set passkey %s confirmation policy to %s\n", ref, *confirm)
+	return 0
+}
+
+// confirmPasskeyPolicyChange requires an explicit yes on the controlling
+// terminal before any passkey confirmation policy is modified. There is no
+// flag or environment variable that skips it.
+func confirmPasskeyPolicyChange(ref, oldConfirm, newConfirm string) error {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("changing a passkey confirmation policy requires a controlling terminal to confirm: %v", err)
+	}
+	defer tty.Close()
+	return confirmPasskeyPolicyWithIO(tty, tty, ref, oldConfirm, newConfirm)
+}
+
+func confirmPasskeyPolicyWithIO(w io.Writer, r io.Reader, ref, oldConfirm, newConfirm string) error {
+	detail := fmt.Sprintf("change confirmation policy for passkey %q from %s to %s", ref, oldConfirm, newConfirm)
+	if oldConfirm == local.PasskeyConfirmAlways && newConfirm == local.PasskeyConfirmNever {
+		detail += " (downgrade: assertions will no longer require OS confirmation)"
+	}
+	if _, err := fmt.Fprintf(w, "%s? [y/N] ", detail); err != nil {
+		return fmt.Errorf("could not write the confirmation prompt: %v", err)
+	}
+	answer, err := readConfirmLine(r)
+	if err != nil {
+		return fmt.Errorf("could not read the confirmation: %v", err)
+	}
+	if !confirmed(answer) {
+		return errors.New("passkey policy change cancelled: no confirmation on the controlling terminal")
+	}
+	return nil
 }
 
 func cmdPasskeyRename(args []string) int {

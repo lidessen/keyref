@@ -373,6 +373,92 @@ func (s *Store) PutPasskey(ctx context.Context, ref string, opts PutPasskeyOptio
 	return exists == 0, nil
 }
 
+// UpdatePasskeyConfirm changes an existing passkey's confirmation policy in
+// its encrypted Meta. It only rewrites the meta row, never the secret blob,
+// and fails closed on missing, non-passkey, or corrupt entries.
+func (s *Store) UpdatePasskeyConfirm(ctx context.Context, ref, confirm string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ErrClosed
+	}
+	if s.readOnly {
+		return ErrReadOnly
+	}
+	if confirm != PasskeyConfirmNever && confirm != PasskeyConfirmAlways {
+		return ErrInvalidStore
+	}
+	if !ValidRef(ref) {
+		return ErrInvalidRef
+	}
+	if !s.hasMetaCol {
+		return ErrNotFound
+	}
+	id, err := s.entryID(ref)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not start a policy update", err)
+	}
+	defer tx.Rollback()
+	var metaBlob []byte
+	var metaNull bool
+	err = tx.QueryRowContext(ctx,
+		"SELECT substr(meta,1,?),meta IS NULL FROM entries WHERE id = ?",
+		maxMeta+1, id).Scan(&metaBlob, &metaNull)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not read the entry", err)
+	}
+	if metaNull {
+		return ErrNotPasskey
+	}
+	m, err := s.openMeta(id, metaBlob)
+	if err != nil {
+		return err
+	}
+	if m.Type != "passkey" || m.Passkey == nil {
+		return ErrNotPasskey
+	}
+	if m.Passkey.Confirm == confirm {
+		return nil
+	}
+	m.Passkey.Confirm = confirm
+	m.UpdatedAt = time.Now().UnixMilli()
+	if !validPasskeyMeta(m) {
+		return ErrCorruptStore
+	}
+	sealed, err := s.sealMeta(id, m)
+	if err != nil {
+		return err
+	}
+	if len(sealed) > maxMeta {
+		return ErrMetaTooLarge
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE metadata SET writes=writes+1 WHERE writes < ?", writeCap)
+	if err != nil {
+		return writeBudgetError(ctx, tx, "writes < ?", []any{writeCap}, err)
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not count the write", err)
+	}
+	if count != 1 {
+		return writeBudgetError(ctx, tx, "writes < ?", []any{writeCap}, nil)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE entries SET meta=? WHERE id=?", sealed, id); err != nil {
+		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not update the policy", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not commit the write", err)
+	}
+	return nil
+}
+
 // scopedSigner prevents a crypto.Signer from being retained or invoked after
 // SignPasskey exits and wipes the underlying key material.
 type scopedSigner struct {

@@ -97,6 +97,7 @@ var helpRoutes = map[string][]string{
 	"passkey":              {"passkey"},
 	"passkey list":         {"passkey", "list"},
 	"passkey get":          {"passkey", "get"},
+	"passkey policy":       {"passkey", "policy"},
 	"passkey rename":       {"passkey", "rename"},
 	"passkey delete":       {"passkey", "delete"},
 	"passkey arm":          {"passkey", "arm"},

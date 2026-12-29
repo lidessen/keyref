@@ -401,7 +401,8 @@ func TestPasskeyHostIgnoresSourcesDefaultAndHonorsLockAndEdDSA(t *testing.T) {
 		t.Fatalf("unlocked get failed: %+v", unlockedGet)
 	}
 
-	// Confirm-always passkey fails closed in headless host.
+	// Confirm-always passkey fails closed with NotAllowedError when no OS
+	// confirmation backend is available, and does not fall back.
 	spec, err := source.Resolve(p, "local")
 	if err != nil {
 		t.Fatal(err)
@@ -413,9 +414,12 @@ func TestPasskeyHostIgnoresSourcesDefaultAndHonorsLockAndEdDSA(t *testing.T) {
 		RPID:      "confirm.example",
 		Challenge: randomChallengeB64URL(t),
 	})
-	confirmResp := handlePasskeyNativePayloadForHome(context.Background(), confirmReq, p.Dir, os.LookupEnv)
-	if confirmResp.OK || !confirmResp.Fallback || confirmResp.Reason != "confirm_required" {
-		t.Fatalf("confirm=always got %+v, want confirm_required fallback", confirmResp)
+	confirmResp := handlePasskeyNativePayloadForHomeWithOptions(context.Background(), confirmReq, p.Dir, os.LookupEnv, passkeyHostOptions{
+		confirmer:      stubPasskeyConfirmer{err: errPasskeyConfirmUnavailable},
+		confirmTimeout: time.Second,
+	})
+	if confirmResp.OK || confirmResp.Fallback || confirmResp.Error != "NotAllowedError" || confirmResp.Reason != "confirm_unavailable" {
+		t.Fatalf("confirm=always got %+v, want NotAllowedError reject", confirmResp)
 	}
 	_ = spec
 
@@ -536,5 +540,48 @@ func TestPasskeyInstallHostAndSymlinkBinaryExecution(t *testing.T) {
 	err = bad.Run()
 	if err == nil || bad.ProcessState.ExitCode() != exitcode.PolicyRejection || badOut.Len() != 0 {
 		t.Fatalf("unauthorized host call err=%v exit=%d stdout=%d", err, bad.ProcessState.ExitCode(), badOut.Len())
+	}
+}
+
+func TestPasskeyHostCreateExcludeCredentialsRejectsExisting(t *testing.T) {
+	sshTestVault(t)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "localhost", "--ttl", "60s")
+	createReq, _ := json.Marshal(nativePasskeyRequest{
+		Op:        "create",
+		Origin:    "http://localhost:8443",
+		RPID:      "localhost",
+		Challenge: randomChallengeB64URL(t),
+	})
+	resp := handlePasskeyNativePayloadForHome(context.Background(), createReq, p.Dir, os.LookupEnv)
+	if !resp.OK || resp.Credential == nil {
+		t.Fatalf("initial armed create failed: %+v", resp)
+	}
+
+	sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "localhost", "--ttl", "60s")
+	excludeReq, _ := json.Marshal(nativePasskeyRequest{
+		Op:                 "create",
+		Origin:             "http://localhost:8443",
+		RPID:               "localhost",
+		Challenge:          randomChallengeB64URL(t),
+		ExcludeCredentials: []string{resp.Credential.ID},
+	})
+	excludeResp := handlePasskeyNativePayloadForHome(context.Background(), excludeReq, p.Dir, os.LookupEnv)
+	if excludeResp.OK || excludeResp.Fallback || excludeResp.Error != "InvalidStateError" || excludeResp.Reason != "excluded_credential" {
+		t.Fatalf("exclude create got %+v, want fallback=false InvalidStateError", excludeResp)
+	}
+	if _, err := os.Stat(passkeyArmPath(p.Dir)); !os.IsNotExist(err) {
+		t.Fatalf("exclude create must consume single-use arm token: err=%v", err)
+	}
+	listOut, _ := sshTestInvoke(t, nil, 0, "passkey", "list", "--json")
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(listOut), &entries); err != nil {
+		t.Fatalf("passkey list JSON: %v\n%s", err, listOut)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("passkey count = %d, want 1", len(entries))
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"net/url"
+	neturl "net/url"
 	"testing"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -160,7 +160,7 @@ func TestWebAuthnE2ERegistrationAndAssertionWithRP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := &http.Request{URL: &url.URL{Scheme: "https", Host: tc.rpID}}
+			req := &http.Request{URL: &neturl.URL{Scheme: "https", Host: tc.rpID}}
 			_ = req
 			parsedLogin, err := protocol.ParseCredentialRequestResponseBody(bytes.NewReader(loginBody))
 			if err != nil {
@@ -330,6 +330,46 @@ func TestCOSEKeyToSPKI(t *testing.T) {
 			if _, ok := parsed.(ed25519.PublicKey); !ok {
 				t.Fatalf("expected ed25519.PublicKey, got %T", parsed)
 			}
+		}
+	}
+}
+
+func TestValidateRPIDOriginPortRange(t *testing.T) {
+	good := map[string]string{
+		"https://example.com:1":     "https://example.com:1",
+		"https://example.com:443":   "https://example.com",
+		"https://example.com:65535": "https://example.com:65535",
+		"http://localhost:1":        "http://localhost:1",
+		"http://localhost:80":       "http://localhost",
+		"http://localhost:65535":    "http://localhost:65535",
+	}
+	for origin, want := range good {
+		u, err := neturl.Parse(origin)
+		if err != nil {
+			t.Fatalf("parse %q: %v", origin, err)
+		}
+		_, normalized, err := ValidateRPIDOrigin(u.Hostname(), origin)
+		if err != nil || normalized != want {
+			t.Errorf("ValidateRPIDOrigin(%q, %q) = %q, %v; want %q", u.Hostname(), origin, normalized, err, want)
+		}
+	}
+	for _, origin := range []string{
+		"https://example.com:0",
+		"https://example.com:65536",
+		"https://example.com:999999",
+		"http://localhost:0",
+		"http://localhost:65536",
+		"https://example.com:",
+		"https://example.com:-1",
+		"https://example.com:abc",
+	} {
+		u, _ := neturl.Parse(origin)
+		rp := "example.com"
+		if u != nil && u.Hostname() != "" {
+			rp = u.Hostname()
+		}
+		if _, _, err := ValidateRPIDOrigin(rp, origin); err == nil {
+			t.Errorf("ValidateRPIDOrigin(%q, %q) succeeded, want error", rp, origin)
 		}
 	}
 }

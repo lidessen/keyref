@@ -9,6 +9,7 @@
     "rpName",
     "challenge",
     "algs",
+    "excludeCredentials",
     "user",
   ]);
   const GET_ALLOWED_KEYS = new Set([
@@ -18,6 +19,8 @@
     "allowCredentials",
   ]);
   const USER_ALLOWED_KEYS = new Set(["id", "name", "displayName"]);
+
+  const activeRequests = new Set();
 
   function isPlainObject(v) {
     return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -36,6 +39,24 @@
     return typeof s === "string" && s.length > 0 && /^[A-Za-z0-9_-]+$/.test(s);
   }
 
+  // Public response contract exposed to the page: ok, fallback, error,
+  // credential. Internal host fields (ref, reason, op) never cross the world
+  // boundary.
+  function publicResponse(raw) {
+    const resp = isPlainObject(raw) ? raw : {};
+    const out = {
+      ok: resp.ok === true,
+      fallback: resp.fallback === true,
+    };
+    if (typeof resp.error === "string" && resp.error !== "") {
+      out.error = resp.error;
+    }
+    if (resp.ok === true && isPlainObject(resp.credential)) {
+      out.credential = resp.credential;
+    }
+    return out;
+  }
+
   function reply(requestId, response) {
     const targetOrigin =
       window.location.origin && window.location.origin !== "null"
@@ -49,10 +70,35 @@
         channel: CHANNEL,
         type: "response",
         requestId,
-        response,
+        response: publicResponse(response),
       },
       targetOrigin
     );
+  }
+
+  function forwardCancel(requestId) {
+    try {
+      chrome.runtime.sendMessage(
+        { type: "keyref-passkey-cancel", requestId },
+        () => void chrome.runtime.lastError
+      );
+    } catch {
+      // The service worker may already be gone during page teardown.
+    }
+  }
+
+  function sanitizeCredentialIDs(rawIDs) {
+    if (!Array.isArray(rawIDs) || rawIDs.length > 128) {
+      return null;
+    }
+    const ids = [];
+    for (const id of rawIDs) {
+      if (!isBase64URL(id)) {
+        return null;
+      }
+      ids.push(id);
+    }
+    return ids;
   }
 
   function sanitizePublicPayload(raw) {
@@ -76,15 +122,9 @@
         }
       }
       if (raw.allowCredentials !== undefined) {
-        if (!Array.isArray(raw.allowCredentials) || raw.allowCredentials.length > 128) {
+        const ids = sanitizeCredentialIDs(raw.allowCredentials);
+        if (!ids) {
           return null;
-        }
-        const ids = [];
-        for (const id of raw.allowCredentials) {
-          if (!isBase64URL(id)) {
-            return null;
-          }
-          ids.push(id);
         }
         if (ids.length > 0) {
           out.allowCredentials = ids;
@@ -130,6 +170,15 @@
         }
         out.algs = algs;
       }
+      if (raw.excludeCredentials !== undefined) {
+        const ids = sanitizeCredentialIDs(raw.excludeCredentials);
+        if (!ids) {
+          return null;
+        }
+        if (ids.length > 0) {
+          out.excludeCredentials = ids;
+        }
+      }
       if (raw.user !== undefined) {
         if (!isPlainObject(raw.user) || !hasOnlyKeys(raw.user, USER_ALLOWED_KEYS)) {
           return null;
@@ -161,6 +210,13 @@
     return null;
   }
 
+  window.addEventListener("pagehide", () => {
+    for (const requestId of activeRequests) {
+      forwardCancel(requestId);
+    }
+    activeRequests.clear();
+  });
+
   window.addEventListener("message", (event) => {
     if (event.source !== window) {
       return;
@@ -175,11 +231,19 @@
     if (
       !isPlainObject(msg) ||
       msg.channel !== CHANNEL ||
-      msg.type !== "request" ||
       typeof msg.requestId !== "string" ||
       msg.requestId.length === 0 ||
       msg.requestId.length > 128
     ) {
+      return;
+    }
+    if (msg.type === "cancel") {
+      if (activeRequests.delete(msg.requestId)) {
+        forwardCancel(msg.requestId);
+      }
+      return;
+    }
+    if (msg.type !== "request") {
       return;
     }
 
@@ -189,31 +253,32 @@
       reply(msg.requestId, {
         ok: false,
         fallback: true,
-        reason: "invalid_request",
       });
       return;
     }
 
+    const requestId = msg.requestId;
+    activeRequests.add(requestId);
     try {
       chrome.runtime.sendMessage(
-        { type: "keyref-passkey-request", payload: sanitized },
+        { type: "keyref-passkey-request", requestId, payload: sanitized },
         (response) => {
+          activeRequests.delete(requestId);
           if (chrome.runtime.lastError || !isPlainObject(response)) {
-            reply(msg.requestId, {
+            reply(requestId, {
               ok: false,
               fallback: true,
-              reason: "host_unavailable",
             });
             return;
           }
-          reply(msg.requestId, response);
+          reply(requestId, response);
         }
       );
     } catch {
-      reply(msg.requestId, {
+      activeRequests.delete(requestId);
+      reply(requestId, {
         ok: false,
         fallback: true,
-        reason: "host_unavailable",
       });
     }
   });

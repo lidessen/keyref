@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -281,5 +284,167 @@ func TestPasskeyGuard4_PushRefusesExplicitAndPushAllSkips(t *testing.T) {
 	}
 	if statuses["api-token"] != "create" || statuses["my-passkey"] != "skip" {
 		t.Fatalf("unexpected push --all statuses: %+v", statuses)
+	}
+}
+
+func TestPasskeyPolicyRequiresTTYAndUpdatesMetadata(t *testing.T) {
+	sshTestVault(t)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addTestPasskey(t, p, "policy-pk", "policy.example", local.PasskeyConfirmNever)
+	addTestPasskey(t, p, "policy-always", "policy.example", local.PasskeyConfirmAlways)
+
+	// Without a controlling terminal both directions refuse with exit 10
+	// and leave the stored policy untouched.
+	for _, tc := range []struct {
+		ref, wantConfirm, newConfirm string
+	}{
+		{"policy-pk", "never", "always"},
+		{"policy-always", "always", "never"},
+	} {
+		out, stderr := sshTestInvoke(t, nil, exitcode.PolicyRejection, "passkey", "policy", tc.ref, "--confirm", tc.newConfirm)
+		if out != "" || !strings.Contains(stderr, "controlling terminal") {
+			t.Fatalf("policy %s out=%q stderr=%q", tc.ref, out, stderr)
+		}
+		got, _ := sshTestInvoke(t, nil, 0, "passkey", "get", tc.ref, "--json")
+		var e meta.Entry
+		if err := json.Unmarshal([]byte(got), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Passkey == nil || e.Passkey.Confirm != tc.wantConfirm {
+			t.Fatalf("policy %s changed without tty: %+v", tc.ref, e.Passkey)
+		}
+	}
+	out, stderr := sshTestInvoke(t, nil, exitcode.PolicyRejection, "passkey", "policy", "policy-always", "--confirm", "never")
+	if out != "" || !strings.Contains(stderr, "controlling terminal") {
+		t.Fatalf("downgrade without tty out=%q stderr=%q", out, stderr)
+	}
+	got, _ := sshTestInvoke(t, nil, 0, "passkey", "get", "policy-always", "--json")
+	if !strings.Contains(got, `"confirm":"always"`) {
+		t.Fatalf("downgrade changed policy without tty: %s", got)
+	}
+
+	// Invalid values and non-passkey refs fail before touching the vault.
+	sshTestInvoke(t, nil, 2, "passkey", "policy", "policy-pk", "--confirm", "sometimes")
+	sshTestInvoke(t, nil, 2, "passkey", "policy", "policy-pk")
+	sshTestInvoke(t, nil, exitcode.UnknownRef, "passkey", "policy", "missing-pk", "--confirm", "always")
+	sshTestInvoke(t, []byte("plain\n"), 0, "set", "plain-key")
+	sshTestInvoke(t, nil, exitcode.InjectionInvalid, "passkey", "policy", "plain-key", "--confirm", "always")
+
+	// The confirmation prompt helper accepts only an explicit yes and
+	// warns when downgrading from always to never.
+	var prompt strings.Builder
+	if err := confirmPasskeyPolicyWithIO(&prompt, strings.NewReader("y\n"), "policy-always", "always", "never"); err != nil {
+		t.Fatalf("confirmed downgrade: %v", err)
+	}
+	if !strings.Contains(prompt.String(), "downgrade") {
+		t.Fatalf("downgrade prompt missing warning: %q", prompt.String())
+	}
+	for _, answer := range []string{"\n", "n\n", "no\n", "yes please\n"} {
+		if err := confirmPasskeyPolicyWithIO(&strings.Builder{}, strings.NewReader(answer), "policy-pk", "never", "always"); err == nil {
+			t.Fatalf("answer %q must not confirm policy change", answer)
+		}
+	}
+	// No external plaintext policy files may be created in the data directory.
+	for _, name := range []string{"passkey-policy.json", "policy.json", "passkey-policy"} {
+		if _, err := os.Stat(filepath.Join(p.Dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected plaintext policy file %s", name)
+		}
+	}
+}
+
+func TestPasskeyArmConfirmPolicyAppliedOnCreate(t *testing.T) {
+	sshTestVault(t)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshTestInvoke(t, nil, 2, "passkey", "arm", "--confirm", "sometimes")
+	out, _ := sshTestInvoke(t, nil, 0, "passkey", "arm", "--rp-id", "example.com", "--confirm", "always", "--ttl", "60s", "--json")
+	if !strings.Contains(out, `"confirm":"always"`) {
+		t.Fatalf("arm --confirm receipt missing policy: %s", out)
+	}
+	// Stored arm record carries the one-time policy selection.
+	raw, err := os.ReadFile(passkeyArmPath(p.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec passkeyArmRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Confirm != "always" || rec.RPID != "example.com" {
+		t.Fatalf("unexpected arm record: %+v", rec)
+	}
+
+	createReq, _ := json.Marshal(nativePasskeyRequest{
+		Op:        "create",
+		Origin:    "https://example.com",
+		RPID:      "example.com",
+		Challenge: randomChallengeB64URL(t),
+	})
+	resp := handlePasskeyNativePayloadForHome(context.Background(), createReq, p.Dir, os.LookupEnv)
+	if !resp.OK || resp.Credential == nil || resp.Ref == "" {
+		t.Fatalf("armed create with confirm=always failed: %+v", resp)
+	}
+	// Created passkey carries confirm=always in encrypted metadata.
+	listOut, _ := sshTestInvoke(t, nil, 0, "passkey", "list", "--json")
+	if !strings.Contains(listOut, `"confirm":"always"`) {
+		t.Fatalf("created passkey did not keep confirm=always: %s", listOut)
+	}
+}
+
+func TestPasskeyPolicyCommandSuccessPath(t *testing.T) {
+	sshTestVault(t)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addTestPasskey(t, p, "cmd-pk", "cmd.example", local.PasskeyConfirmNever)
+
+	var gotRef, gotOld, gotNew string
+	code, out := remoteCommandOutput(t, func() int {
+		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "always", "--json"}, func(ref, oldConfirm, newConfirm string) error {
+			gotRef, gotOld, gotNew = ref, oldConfirm, newConfirm
+			return nil
+		})
+	})
+	if code != 0 {
+		t.Fatalf("policy command exit = %d, want 0", code)
+	}
+	if gotRef != "cmd-pk" || gotOld != "never" || gotNew != "always" {
+		t.Fatalf("confirm args = %q %q -> %q", gotRef, gotOld, gotNew)
+	}
+	var receipt struct {
+		Action  string `json:"action"`
+		Vault   string `json:"vault"`
+		Ref     string `json:"ref"`
+		Confirm string `json:"confirm"`
+	}
+	if err := json.Unmarshal([]byte(out), &receipt); err != nil {
+		t.Fatalf("invalid policy receipt: %v\n%s", err, out)
+	}
+	if receipt.Action != "policy" || receipt.Ref != "cmd-pk" || receipt.Confirm != "always" {
+		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+	gotOut, _ := sshTestInvoke(t, nil, 0, "passkey", "get", "cmd-pk", "--json")
+	if !strings.Contains(gotOut, `"confirm":"always"`) {
+		t.Fatalf("metadata not updated: %s", gotOut)
+	}
+
+	// A failed terminal confirmation returns exit 10 and leaves policy intact.
+	code, _ = remoteCommandOutput(t, func() int {
+		return cmdPasskeyPolicyWithConfirm([]string{"cmd-pk", "--confirm", "never", "--json"}, func(_, _, _ string) error {
+			return errors.New("cancelled on terminal")
+		})
+	})
+	if code != exitcode.PolicyRejection {
+		t.Fatalf("declined policy command exit = %d, want %d", code, exitcode.PolicyRejection)
+	}
+	gotOut, _ = sshTestInvoke(t, nil, 0, "passkey", "get", "cmd-pk", "--json")
+	if !strings.Contains(gotOut, `"confirm":"always"`) {
+		t.Fatalf("declined policy updated metadata: %s", gotOut)
 	}
 }

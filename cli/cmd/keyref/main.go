@@ -189,7 +189,7 @@ credential types:
   secret (default)      single API key, token, or secret value
   login                 username + password pair stored as ONE item (never split into two)
   ssh                   SSH password or private key (+ host, username, port) stored as ONE item
-  passkey               local-only WebAuthn passkey (metadata inspection, rename, delete; never revealed/injected/pushed)
+  passkey               local-only WebAuthn passkey (metadata inspection, policy, rename, delete; never revealed/injected/pushed)
 
 core commands:
   set, get, list, ssh, passkey, exec, import-env, rename, delete

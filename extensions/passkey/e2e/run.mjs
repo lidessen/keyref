@@ -280,19 +280,145 @@ function runKeyref(keyrefBin, env, args) {
   return execFileSync(keyrefBin, args, { env, encoding: "utf8" }).trim();
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function resetZenityCurrent(controlDir) {
+  try {
+    fs.unlinkSync(path.join(controlDir, "current_pid"));
+  } catch {}
+}
+
+function readZenityPids(controlDir) {
+  try {
+    return fs
+      .readFileSync(path.join(controlDir, "pids"), "utf8")
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0);
+  } catch {
+    return [];
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+async function waitForZenityPid(controlDir, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    try {
+      const raw = fs.readFileSync(path.join(controlDir, "current_pid"), "utf8").trim();
+      const pid = Number(raw);
+      if (Number.isInteger(pid) && pid > 0) {
+        return pid;
+      }
+    } catch {}
+    await sleep(20);
+  }
+  throw new Error("fake zenity did not start");
+}
+
+async function waitProcessGone(pid, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (!processAlive(pid)) {
+      return;
+    }
+    await sleep(20);
+  }
+  throw new Error(`fake zenity process ${pid} is still alive`);
+}
+
+async function writeZenityDecision(fifoPath, decision, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    try {
+      const fd = fs.openSync(
+        fifoPath,
+        fs.constants.O_WRONLY | fs.constants.O_NONBLOCK
+      );
+      try {
+        fs.writeSync(fd, decision + "\n");
+      } finally {
+        fs.closeSync(fd);
+      }
+      return;
+    } catch (err) {
+      if (err.code !== "ENXIO" && err.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    await sleep(20);
+  }
+  throw new Error("fake zenity never opened the control fifo");
+}
+
+async function waitNoHostProcesses(binDir, timeout = 5000) {
+  const hostPath = path.join(binDir, "keyref-passkey-host");
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const out = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
+    const live = out.split("\n").filter((line) => line.includes(hostPath));
+    if (live.length === 0) {
+      return;
+    }
+    await sleep(50);
+  }
+  const out = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
+  const live = out.split("\n").filter((line) => line.includes(hostPath));
+  throw new Error(`orphan keyref-passkey-host processes remain: ${live.join("; ")}`);
+}
+
+async function assertNoOrphanConfirmation(controlDir, binDir) {
+  const pids = readZenityPids(controlDir);
+  for (const pid of pids) {
+    if (processAlive(pid)) {
+      throw new Error(`orphan fake zenity process ${pid} still alive`);
+    }
+  }
+  await waitNoHostProcesses(binDir);
+}
+
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "keyref-passkey-e2e-"));
   const binDir = path.join(tmp, "bin");
+  const fakeBinDir = path.join(tmp, "fake-bin");
+  const zenityControlDir = path.join(tmp, "zenity-control");
+  const zenityFifo = path.join(zenityControlDir, "control");
   const keyrefHome = path.join(tmp, "keyref-home");
   const keyringDir = path.join(tmp, "keyring");
   const xdgConfig = path.join(tmp, "xdg-config");
   const userDataDir = path.join(tmp, "chrome-profile");
   const keyrefBin = path.join(binDir, "keyref");
   fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(fakeBinDir, { recursive: true });
+  fs.mkdirSync(zenityControlDir, { mode: 0o700, recursive: true });
   fs.mkdirSync(keyrefHome, { mode: 0o700, recursive: true });
   fs.mkdirSync(keyringDir, { mode: 0o700, recursive: true });
   fs.mkdirSync(xdgConfig, { mode: 0o700, recursive: true });
   fs.mkdirSync(userDataDir, { mode: 0o700, recursive: true });
+  execFileSync("mkfifo", [zenityFifo]);
+  fs.writeFileSync(
+    path.join(fakeBinDir, "zenity"),
+    `#!/bin/sh
+dir="$KEYREF_E2E_ZENITY_DIR"
+echo $$ >> "$dir/pids"
+echo $$ > "$dir/current_pid"
+read decision < "$dir/control"
+case "$decision" in
+  approve) exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o700 }
+  );
 
   const masterB64 = crypto.randomBytes(32).toString("base64");
   const childEnv = {
@@ -301,6 +427,8 @@ async function main() {
     KEYREF_KEYRING_DIR: keyringDir,
     KEYREF_LOCAL_MASTER: masterB64,
     XDG_CONFIG_HOME: xdgConfig,
+    KEYREF_E2E_ZENITY_DIR: zenityControlDir,
+    PATH: fakeBinDir + path.delimiter + (process.env.PATH || ""),
   };
 
   let rp1;
@@ -382,40 +510,55 @@ async function main() {
     runKeyref(keyrefBin, childEnv, ["passkey", "arm", "--rp-id", "localhost", "--ttl", "60s"]);
 
     const regResult = await page.evaluate(async () => {
-      const begin = await fetch("/register/begin", { method: "POST" }).then((r) => r.json());
-      const b64uToBuf = (s) => {
-        const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
-        const bin = atob(p);
-        const u = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
-        return u.buffer;
+      const captured = [];
+      const onMsg = (ev) => {
+        if (ev.data?.channel === "dev.keyref.passkey.v1" && ev.data?.type === "response") {
+          captured.push(Object.keys(ev.data.response || {}).sort());
+        }
       };
-      const cred = await navigator.credentials.create({
-        publicKey: {
-          ...begin,
-          challenge: b64uToBuf(begin.challenge),
-          user: { ...begin.user, id: b64uToBuf(begin.user.id) },
-        },
-      });
-      const hasL3 =
-        typeof cred.toJSON === "function" &&
-        typeof cred.getClientExtensionResults === "function" &&
-        typeof cred.response.getAuthenticatorData === "function" &&
-        typeof cred.response.getPublicKey === "function" &&
-        typeof cred.response.getPublicKeyAlgorithm === "function" &&
-        typeof cred.response.getTransports === "function";
-      const finish = await fetch("/register/finish", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(cred.toJSON()),
-      }).then((r) => r.json());
-      return {
-        hasL3,
-        alg: cred.response.getPublicKeyAlgorithm(),
-        pubKeyLen: cred.response.getPublicKey()?.byteLength ?? 0,
-        transports: cred.response.getTransports(),
-        finish,
-      };
+      window.addEventListener("message", onMsg);
+      try {
+        const begin = await fetch("/register/begin", { method: "POST" }).then((r) => r.json());
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            ...begin,
+            challenge: b64uToBuf(begin.challenge),
+            user: { ...begin.user, id: b64uToBuf(begin.user.id) },
+          },
+        });
+        const hasL3 =
+          typeof cred.toJSON === "function" &&
+          typeof cred.getClientExtensionResults === "function" &&
+          typeof cred.response.getAuthenticatorData === "function" &&
+          typeof cred.response.getPublicKey === "function" &&
+          typeof cred.response.getPublicKeyAlgorithm === "function" &&
+          typeof cred.response.getTransports === "function";
+        const finish = await fetch("/register/finish", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(cred.toJSON()),
+        }).then((r) => r.json());
+        return {
+          hasL3,
+          alg: cred.response.getPublicKeyAlgorithm(),
+          pubKeyLen: cred.response.getPublicKey()?.byteLength ?? 0,
+          transports: cred.response.getTransports(),
+          finish,
+          isPublicKeyCredential: cred instanceof PublicKeyCredential,
+          isAttestationResponse: cred.response instanceof AuthenticatorAttestationResponse,
+          protoMatches: Object.getPrototypeOf(cred) === PublicKeyCredential.prototype,
+          captured,
+        };
+      } finally {
+        window.removeEventListener("message", onMsg);
+      }
     });
     assert.equal(regResult.hasL3, true, "attestation credential must expose WebAuthn L3 methods");
     assert.equal(regResult.alg, -7);
@@ -425,6 +568,17 @@ async function main() {
     assert.equal(regResult.finish.fmt, "none");
     assert.equal(regResult.finish.origin, rp1.origin);
     assert.equal(regResult.finish.aaguidHex, "00000000000000000000000000000000");
+    assert.equal(regResult.isPublicKeyCredential, true, "credential must be instanceof PublicKeyCredential");
+    assert.equal(regResult.isAttestationResponse, true, "response must be instanceof AuthenticatorAttestationResponse");
+    assert.equal(regResult.protoMatches, true, "credential prototype must be PublicKeyCredential.prototype");
+    for (const keys of regResult.captured) {
+      assert.ok(!keys.includes("ref"), `page received internal ref field: ${keys}`);
+      assert.ok(!keys.includes("reason"), `page received internal reason field: ${keys}`);
+      for (const key of keys) {
+        assert.ok(["ok", "fallback", "error", "credential"].includes(key), `unexpected public response key ${key}`);
+      }
+    }
+    assert.ok(regResult.captured.length > 0, "expected a host response message");
 
     const passkeysAfterCreate = JSON.parse(runKeyref(keyrefBin, childEnv, ["passkey", "list", "--json"]));
     assert.equal(passkeysAfterCreate.length, 1);
@@ -435,35 +589,60 @@ async function main() {
     const hashBeforeGet = fileHash(localDBPath);
 
     const loginResult = await page.evaluate(async () => {
-      const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
-      const b64uToBuf = (s) => {
-        const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
-        const bin = atob(p);
-        const u = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
-        return u.buffer;
+      const captured = [];
+      const onMsg = (ev) => {
+        if (ev.data?.channel === "dev.keyref.passkey.v1" && ev.data?.type === "response") {
+          captured.push(Object.keys(ev.data.response || {}).sort());
+        }
       };
-      const assertion = await navigator.credentials.get({
-        publicKey: {
-          ...begin,
-          challenge: b64uToBuf(begin.challenge),
-          allowCredentials: begin.allowCredentials.map((c) => ({ ...c, id: b64uToBuf(c.id) })),
-        },
-      });
-      const hasL3 =
-        typeof assertion.toJSON === "function" &&
-        typeof assertion.getClientExtensionResults === "function";
-      const finish = await fetch("/login/finish", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(assertion.toJSON()),
-      }).then((r) => r.json());
-      return { hasL3, finish };
+      window.addEventListener("message", onMsg);
+      try {
+        const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            ...begin,
+            challenge: b64uToBuf(begin.challenge),
+            allowCredentials: begin.allowCredentials.map((c) => ({ ...c, id: b64uToBuf(c.id) })),
+          },
+        });
+        const hasL3 =
+          typeof assertion.toJSON === "function" &&
+          typeof assertion.getClientExtensionResults === "function";
+        const finish = await fetch("/login/finish", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(assertion.toJSON()),
+        }).then((r) => r.json());
+        return {
+          hasL3,
+          finish,
+          isPublicKeyCredential: assertion instanceof PublicKeyCredential,
+          isAssertionResponse: assertion.response instanceof AuthenticatorAssertionResponse,
+          captured,
+        };
+      } finally {
+        window.removeEventListener("message", onMsg);
+      }
     });
     assert.equal(loginResult.hasL3, true);
     assert.equal(loginResult.finish.ok, true);
     assert.equal(loginResult.finish.signCount, 0);
     assert.equal(loginResult.finish.origin, rp1.origin);
+    assert.equal(loginResult.isPublicKeyCredential, true);
+    assert.equal(loginResult.isAssertionResponse, true);
+    for (const keys of loginResult.captured) {
+      assert.ok(!keys.includes("ref") && !keys.includes("reason"), `page received internal field: ${keys}`);
+      for (const key of keys) {
+        assert.ok(["ok", "fallback", "error", "credential"].includes(key), `unexpected public response key ${key}`);
+      }
+    }
 
     const hashAfterGet = fileHash(localDBPath);
     assert.equal(hashAfterGet, hashBeforeGet, "local.db MUST have zero writes during get");
@@ -584,7 +763,9 @@ async function main() {
     }, regResult.finish.credId);
     assert.equal(lockedGetOutcome.probeResp.ok, false);
     assert.equal(lockedGetOutcome.probeResp.fallback, true);
-    assert.equal(lockedGetOutcome.probeResp.reason, "locked");
+    assert.ok(!("reason" in lockedGetOutcome.probeResp), "locked response must not expose internal reason");
+    assert.ok(!("ref" in lockedGetOutcome.probeResp), "locked response must not expose internal ref");
+    assert.deepEqual(Object.keys(lockedGetOutcome.probeResp).sort(), ["fallback", "ok"]);
     assert.ok(lockedGetOutcome.getErr !== null, "locked get must fall back to native (which lacks keyref cred)");
     runKeyref(keyrefBin, childEnv, ["unlock"]);
     const unlockedGet = await page.evaluate(async (keyrefCredId) => {
@@ -650,7 +831,8 @@ async function main() {
     for (const [name, r] of Object.entries(spoofResults)) {
       assert.equal(r.ok, false, `${name} must be blocked`);
       assert.equal(r.fallback, true, `${name} must fallback`);
-      assert.equal(r.reason, "invalid_request", `${name} must return invalid_request`);
+      assert.ok(!("reason" in r) && !("ref" in r), `${name} must not expose internal fields`);
+      assert.deepEqual(Object.keys(r).sort(), ["fallback", "ok"]);
     }
     results.spoofBlocked = spoofResults;
 
@@ -714,6 +896,328 @@ async function main() {
       iframeCredId: iframeOutcome.id,
       localDBUnchanged: true,
     };
+
+    // ------------------------------------------------------------------
+    // Scenario 6 (M3): confirm=always, OS native dialog, cancellation,
+    // prototype chain, public response sanitization, excludeCredentials
+    // ------------------------------------------------------------------
+    // Arm a creation that stores confirm=always in the new passkey's
+    // encrypted metadata.
+    runKeyref(keyrefBin, childEnv, [
+      "passkey",
+      "arm",
+      "--rp-id",
+      "localhost",
+      "--confirm",
+      "always",
+      "--ttl",
+      "60s",
+    ]);
+    const confirmReg = await page.evaluate(async () => {
+      const captured = [];
+      const onMsg = (ev) => {
+        if (ev.data?.channel === "dev.keyref.passkey.v1" && ev.data?.type === "response") {
+          const r = ev.data.response || {};
+          captured.push({
+            keys: Object.keys(r).sort(),
+            ok: r.ok,
+            fallback: r.fallback,
+            error: r.error,
+          });
+        }
+      };
+      window.addEventListener("message", onMsg);
+      try {
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const begin = await fetch("/register/begin", { method: "POST" }).then((r) => r.json());
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            ...begin,
+            challenge: b64uToBuf(begin.challenge),
+            user: { ...begin.user, id: b64uToBuf(begin.user.id) },
+          },
+        });
+        const finish = await fetch("/register/finish", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(cred.toJSON()),
+        }).then((r) => r.json());
+        return {
+          credId: finish.credId,
+          finish,
+          isPublicKeyCredential: cred instanceof PublicKeyCredential,
+          isAttestationResponse: cred.response instanceof AuthenticatorAttestationResponse,
+          captured,
+        };
+      } finally {
+        window.removeEventListener("message", onMsg);
+      }
+    });
+    assert.equal(confirmReg.finish.ok, true);
+    assert.equal(confirmReg.isPublicKeyCredential, true);
+    assert.equal(confirmReg.isAttestationResponse, true);
+    for (const cap of confirmReg.captured) {
+      assert.ok(!cap.keys.includes("ref") && !cap.keys.includes("reason"), `create response leaked internal fields: ${cap.keys}`);
+      for (const key of cap.keys) {
+        assert.ok(["ok", "fallback", "error", "credential"].includes(key), `unexpected public key ${key}`);
+      }
+    }
+    const passkeysAfterConfirmReg = JSON.parse(runKeyref(keyrefBin, childEnv, ["passkey", "list", "--json"]));
+    assert.equal(passkeysAfterConfirmReg.length, 2);
+    const confirmAlwaysEntries = passkeysAfterConfirmReg.filter((e) => e.passkey?.confirm === "always");
+    assert.equal(confirmAlwaysEntries.length, 1, "exactly one passkey must have confirm=always");
+    const confirmCredId = confirmReg.credId;
+
+    // excludeCredentials must reject an existing credential with InvalidStateError.
+    runKeyref(keyrefBin, childEnv, [
+      "passkey",
+      "arm",
+      "--rp-id",
+      "localhost",
+      "--confirm",
+      "never",
+      "--ttl",
+      "60s",
+    ]);
+    const excludeOutcome = await page.evaluate(async (existingId) => {
+      const captured = [];
+      const onMsg = (ev) => {
+        if (ev.data?.channel === "dev.keyref.passkey.v1" && ev.data?.type === "response") {
+          const r = ev.data.response || {};
+          captured.push({
+            keys: Object.keys(r).sort(),
+            ok: r.ok,
+            fallback: r.fallback,
+            error: r.error,
+          });
+        }
+      };
+      window.addEventListener("message", onMsg);
+      try {
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const begin = await fetch("/register/begin", { method: "POST" }).then((r) => r.json());
+        let errName = null;
+        try {
+          await navigator.credentials.create({
+            publicKey: {
+              ...begin,
+              challenge: b64uToBuf(begin.challenge),
+              user: { ...begin.user, id: b64uToBuf(begin.user.id) },
+              excludeCredentials: [
+                { type: "public-key", id: b64uToBuf(existingId) },
+              ],
+            },
+          });
+        } catch (err) {
+          errName = err.name;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { errName, captured };
+      } finally {
+        window.removeEventListener("message", onMsg);
+      }
+    }, confirmCredId);
+    assert.equal(excludeOutcome.errName, "InvalidStateError");
+    const excludeResp = excludeOutcome.captured.find((c) => c.error === "InvalidStateError");
+    assert.ok(excludeResp, `missing InvalidStateError public response: ${JSON.stringify(excludeOutcome.captured)}`);
+    assert.equal(excludeResp.ok, false);
+    assert.equal(excludeResp.fallback, false);
+    for (const cap of excludeOutcome.captured) {
+      assert.ok(!cap.keys.includes("ref") && !cap.keys.includes("reason"), `exclude response leaked internal fields: ${cap.keys}`);
+    }
+    const passkeysAfterExclude = JSON.parse(runKeyref(keyrefBin, childEnv, ["passkey", "list", "--json"]));
+    assert.equal(passkeysAfterExclude.length, 2, "excludeCredentials must not create another passkey");
+
+    // Helper for login with the confirm=always credential.
+    const makeConfirmGet = (credId) =>
+      `(async () => {
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            rpId: "localhost",
+            challenge: b64uToBuf(begin.challenge),
+            allowCredentials: [{ type: "public-key", id: b64uToBuf(${JSON.stringify(credId)}) }],
+          },
+        });
+        const finish = await fetch("/login/finish", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(assertion.toJSON()),
+        }).then((r) => r.json());
+        return { finish, isPublicKeyCredential: assertion instanceof PublicKeyCredential, isAssertionResponse: assertion.response instanceof AuthenticatorAssertionResponse };
+      })()`;
+
+    const waitForConfirmHost = async () => {
+      const pid = await waitForZenityPid(zenityControlDir);
+      assert.equal(processAlive(pid), true, "fake zenity dialog must be running while confirmation is pending");
+      return pid;
+    };
+
+    // 6a. Pending approval: dialog stays open until explicitly approved.
+    {
+      resetZenityCurrent(zenityControlDir);
+      const pending = page.evaluate(makeConfirmGet(confirmCredId));
+      const pid = await waitForConfirmHost();
+      await sleep(100);
+      await writeZenityDecision(zenityFifo, "approve");
+      const approved = await pending;
+      assert.equal(approved.finish.ok, true);
+      assert.equal(approved.isPublicKeyCredential, true);
+      assert.equal(approved.isAssertionResponse, true);
+      await waitProcessGone(pid);
+      await assertNoOrphanConfirmation(zenityControlDir, binDir);
+      results.confirmAlwaysApprove = { pidKilled: true, loginOK: true };
+    }
+
+    // 6b. Explicit rejection returns NotAllowedError with fallback=false.
+    {
+      resetZenityCurrent(zenityControlDir);
+      const pending = page.evaluate(async (credId) => {
+        const captured = [];
+        const onMsg = (ev) => {
+          if (ev.data?.channel === "dev.keyref.passkey.v1" && ev.data?.type === "response") {
+            const r = ev.data.response || {};
+            captured.push({
+              keys: Object.keys(r).sort(),
+              ok: r.ok,
+              fallback: r.fallback,
+              error: r.error,
+            });
+          }
+        };
+        window.addEventListener("message", onMsg);
+        try {
+          const b64uToBuf = (s) => {
+            const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+            const bin = atob(p);
+            const u = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+            return u.buffer;
+          };
+          const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
+          let errName = null;
+          try {
+            await navigator.credentials.get({
+              publicKey: {
+                rpId: "localhost",
+                challenge: b64uToBuf(begin.challenge),
+                allowCredentials: [{ type: "public-key", id: b64uToBuf(credId) }],
+              },
+            });
+          } catch (err) {
+            errName = err.name;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return { errName, captured };
+        } finally {
+          window.removeEventListener("message", onMsg);
+        }
+      }, confirmCredId);
+      const pid = await waitForConfirmHost();
+      await sleep(100);
+      await writeZenityDecision(zenityFifo, "reject");
+      const rejected = await pending;
+      assert.equal(rejected.errName, "NotAllowedError");
+      const rejResp = rejected.captured.find((c) => c.ok === false && c.fallback === false && c.error === "NotAllowedError");
+      assert.ok(rejResp, `expected fallback=false NotAllowedError response: ${JSON.stringify(rejected.captured)}`);
+      for (const cap of rejected.captured) {
+        assert.ok(!cap.keys.includes("ref") && !cap.keys.includes("reason"), `reject response leaked internal fields: ${cap.keys}`);
+      }
+      await waitProcessGone(pid);
+      await assertNoOrphanConfirmation(zenityControlDir, binDir);
+      results.confirmAlwaysReject = { errName: "NotAllowedError", fallback: false, pidKilled: true };
+    }
+
+    // 6c. AbortSignal.abort() cancels the pending host dialog immediately.
+    {
+      resetZenityCurrent(zenityControlDir);
+      await page.evaluate(async (credId) => {
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const ctrl = new AbortController();
+        window.__abortCtrl = ctrl;
+        const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
+        window.__abortPromise = (async () => {
+          try {
+            await navigator.credentials.get({
+              publicKey: {
+                rpId: "localhost",
+                challenge: b64uToBuf(begin.challenge),
+                allowCredentials: [{ type: "public-key", id: b64uToBuf(credId) }],
+              },
+              signal: ctrl.signal,
+            });
+            return { errName: null };
+          } catch (err) {
+            return { errName: err.name };
+          }
+        })();
+      }, confirmCredId);
+      const pid = await waitForConfirmHost();
+      await sleep(100);
+      await page.evaluate(() => window.__abortCtrl.abort());
+      const abortResult = await page.evaluate(() => window.__abortPromise);
+      assert.equal(abortResult.errName, "AbortError");
+      await waitProcessGone(pid);
+      await assertNoOrphanConfirmation(zenityControlDir, binDir);
+      results.confirmAlwaysAbortSignal = { errName: "AbortError", pidKilled: true };
+    }
+
+    // 6d. Closing the tab cancels the pending dialog and leaves no orphans.
+    {
+      resetZenityCurrent(zenityControlDir);
+      const page2 = await context.newPage();
+      await page2.goto(rp1.origin, { waitUntil: "domcontentloaded" });
+      await page2.evaluate(async (credId) => {
+        const b64uToBuf = (s) => {
+          const p = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+          const bin = atob(p);
+          const u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) u[i] = bin.charCodeAt(i);
+          return u.buffer;
+        };
+        const begin = await fetch("/login/begin", { method: "POST" }).then((r) => r.json());
+        window.__tabClosePromise = navigator.credentials
+          .get({
+            publicKey: {
+              rpId: "localhost",
+              challenge: b64uToBuf(begin.challenge),
+              allowCredentials: [{ type: "public-key", id: b64uToBuf(credId) }],
+            },
+          })
+          .catch(() => null);
+      }, confirmCredId);
+      const pid = await waitForConfirmHost();
+      await sleep(100);
+      await page2.close();
+      await waitProcessGone(pid);
+      await assertNoOrphanConfirmation(zenityControlDir, binDir);
+      results.confirmAlwaysTabClose = { pidKilled: true, noOrphans: true };
+    }
 
     console.log(JSON.stringify({ status: "PASS", results }, null, 2));
   } finally {

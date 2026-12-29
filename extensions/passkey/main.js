@@ -66,10 +66,23 @@
   }
 
   function base64URLToArrayBuffer(b64u) {
+    if (
+      typeof b64u !== "string" ||
+      b64u.length === 0 ||
+      b64u.length % 4 === 1 ||
+      !/^[A-Za-z0-9_-]+$/.test(b64u)
+    ) {
+      throw new TypeError("invalid base64url string");
+    }
     const padded =
       b64u.replace(/-/g, "+").replace(/_/g, "/") +
       "=".repeat((4 - (b64u.length % 4)) % 4);
-    const bin = atob(padded);
+    let bin;
+    try {
+      bin = atob(padded);
+    } catch {
+      throw new TypeError("invalid base64url string");
+    }
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) {
       out[i] = bin.charCodeAt(i);
@@ -121,6 +134,21 @@
       }
       payload.algs = algs;
     }
+    if (Array.isArray(pk.excludeCredentials) && pk.excludeCredentials.length > 0) {
+      const ids = [];
+      for (const desc of pk.excludeCredentials) {
+        if (!desc || typeof desc !== "object") {
+          continue;
+        }
+        const idBytes = bufferSourceToBytes(desc.id);
+        if (idBytes && idBytes.length > 0) {
+          ids.push(bytesToBase64URL(idBytes));
+        }
+      }
+      if (ids.length > 0) {
+        payload.excludeCredentials = ids;
+      }
+    }
     if (pk.user && typeof pk.user === "object") {
       const user = {};
       const userIDBytes = bufferSourceToBytes(pk.user.id);
@@ -169,6 +197,23 @@
     return payload;
   }
 
+  function prototypeOr(ctor, fallback) {
+    return typeof ctor === "function" && ctor.prototype ? ctor.prototype : fallback;
+  }
+
+  function withPrototype(proto, properties) {
+    const obj = Object.create(proto && typeof proto === "object" ? proto : Object.prototype);
+    for (const [key, value] of Object.entries(properties)) {
+      Object.defineProperty(obj, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return obj;
+  }
+
   function buildAttestationCredential(cred) {
     const rawId = base64URLToArrayBuffer(cred.rawId);
     const clientDataJSON = base64URLToArrayBuffer(cred.response.clientDataJSON);
@@ -187,7 +232,13 @@
       : ["internal"];
     const attachment = cred.authenticatorAttachment || "platform";
 
-    const response = {
+    const responseProto = prototypeOr(
+      typeof AuthenticatorAttestationResponse !== "undefined"
+        ? AuthenticatorAttestationResponse
+        : null,
+      prototypeOr(typeof AuthenticatorResponse !== "undefined" ? AuthenticatorResponse : null, Object.prototype)
+    );
+    const response = withPrototype(responseProto, {
       clientDataJSON,
       attestationObject,
       getAuthenticatorData() {
@@ -201,17 +252,6 @@
       },
       getTransports() {
         return transports.slice();
-      },
-    };
-
-    return {
-      id: cred.id,
-      rawId,
-      type: "public-key",
-      authenticatorAttachment: attachment,
-      response,
-      getClientExtensionResults() {
-        return {};
       },
       toJSON() {
         const jsonResp = {
@@ -228,16 +268,54 @@
         if (Number.isInteger(cred.response.publicKeyAlgorithm)) {
           jsonResp.publicKeyAlgorithm = cred.response.publicKeyAlgorithm;
         }
+        return jsonResp;
+      },
+    });
+    Object.defineProperty(response, "toJSON", {
+      value: response.toJSON,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+
+    const credentialProto = prototypeOr(
+      typeof PublicKeyCredential !== "undefined" ? PublicKeyCredential : null,
+      Object.prototype
+    );
+    const credential = withPrototype(credentialProto, {
+      id: cred.id,
+      rawId,
+      type: "public-key",
+      authenticatorAttachment: attachment,
+      response,
+      getClientExtensionResults() {
+        return {};
+      },
+    });
+    Object.defineProperty(credential, "toJSON", {
+      value() {
         return {
           id: cred.id,
           rawId: cred.rawId,
           type: "public-key",
           authenticatorAttachment: attachment,
           clientExtensionResults: {},
-          response: jsonResp,
+          response: response.toJSON(),
         };
       },
-    };
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(credential, "getClientExtensionResults", {
+      value() {
+        return {};
+      },
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+    return credential;
   }
 
   function buildAssertionCredential(cred) {
@@ -251,23 +329,40 @@
         : null;
     const attachment = cred.authenticatorAttachment || "platform";
 
-    const response = {
+    const responseProto = prototypeOr(
+      typeof AuthenticatorAssertionResponse !== "undefined"
+        ? AuthenticatorAssertionResponse
+        : null,
+      prototypeOr(typeof AuthenticatorResponse !== "undefined" ? AuthenticatorResponse : null, Object.prototype)
+    );
+    const response = withPrototype(responseProto, {
       clientDataJSON,
       authenticatorData,
       signature,
       userHandle,
-    };
+    });
 
-    return {
+    const credentialProto = prototypeOr(
+      typeof PublicKeyCredential !== "undefined" ? PublicKeyCredential : null,
+      Object.prototype
+    );
+    const credential = withPrototype(credentialProto, {
       id: cred.id,
       rawId,
       type: "public-key",
       authenticatorAttachment: attachment,
       response,
-      getClientExtensionResults() {
+    });
+    Object.defineProperty(credential, "getClientExtensionResults", {
+      value() {
         return {};
       },
-      toJSON() {
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(credential, "toJSON", {
+      value() {
         const jsonResp = {
           clientDataJSON: cred.response.clientDataJSON,
           authenticatorData: cred.response.authenticatorData,
@@ -285,7 +380,27 @@
           response: jsonResp,
         };
       },
-    };
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(response, "toJSON", {
+      value() {
+        const jsonResp = {
+          clientDataJSON: cred.response.clientDataJSON,
+          authenticatorData: cred.response.authenticatorData,
+          signature: cred.response.signature,
+        };
+        if (userHandle !== null) {
+          jsonResp.userHandle = cred.response.userHandle;
+        }
+        return jsonResp;
+      },
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+    return credential;
   }
 
   // Fill WebAuthn L3 static helper methods only if missing on this runtime.
@@ -372,6 +487,27 @@
     entry.resolve(msg.response);
   });
 
+  const ALLOWED_ERROR_NAMES = new Set([
+    "NotAllowedError",
+    "InvalidStateError",
+    "AbortError",
+    "SecurityError",
+  ]);
+
+  function throwCredentialError(resp) {
+    const name =
+      resp && typeof resp.error === "string" && ALLOWED_ERROR_NAMES.has(resp.error)
+        ? resp.error
+        : "NotAllowedError";
+    let message = "The passkey operation was not allowed.";
+    if (name === "InvalidStateError") {
+      message = "The authenticator is already registered for this account.";
+    } else if (name === "AbortError") {
+      message = "The operation was aborted.";
+    }
+    throw new DOMException(message, name);
+  }
+
   function sendBridgeRequest(payload, signal) {
     return new Promise((resolve, reject) => {
       if (signal && signal.aborted) {
@@ -397,6 +533,14 @@
           }
           pending.delete(requestId);
           cleanup();
+          window.postMessage(
+            {
+              channel: CHANNEL,
+              type: "cancel",
+              requestId,
+            },
+            window.location.origin
+          );
           reject(makeAbortError(signal));
         };
         signal.addEventListener("abort", onAbort, { once: true });
@@ -430,6 +574,9 @@
     if (options.signal && options.signal.aborted) {
       throw makeAbortError(options.signal);
     }
+    if (resp && resp.ok !== true && resp.fallback === false) {
+      throwCredentialError(resp);
+    }
     if (!resp || resp.ok !== true || !resp.credential) {
       return callOrigCreate(this, options);
     }
@@ -450,6 +597,9 @@
     const resp = await sendBridgeRequest(payload, options.signal);
     if (options.signal && options.signal.aborted) {
       throw makeAbortError(options.signal);
+    }
+    if (resp && resp.ok !== true && resp.fallback === false) {
+      throwCredentialError(resp);
     }
     if (!resp || resp.ok !== true || !resp.credential) {
       return callOrigGet(this, options);
