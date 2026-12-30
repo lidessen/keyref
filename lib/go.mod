@@ -5,15 +5,12 @@ go 1.26.0
 require (
 	github.com/awnumar/memguard v0.23.0
 	github.com/go-webauthn/webauthn v0.18.2
-	github.com/lidessen/keyref/proto v0.0.0-20261113110209-c610494cd11e
+	github.com/lidessen/keyref/proto v0.0.0-20261208155539-2e66a74f7d6c
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.64.0
 )
-
-// Use the checkout's wire contract even when the workspace is disabled.
-replace github.com/lidessen/keyref/proto => ../proto
 
 require (
 	github.com/awnumar/memcall v0.5.0 // indirect

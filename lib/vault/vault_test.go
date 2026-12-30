@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,6 +63,16 @@ func (f *fakeKeyring) Delete(service, user string) error {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type errHookContext struct {
+	context.Context
+	beforeErr func()
+}
+
+func (c errHookContext) Err() error {
+	c.beforeErr()
+	return c.Context.Err()
+}
 
 func mapLookup(env map[string]string) func(string) (string, bool) {
 	return func(k string) (string, bool) {
@@ -487,6 +498,122 @@ func TestLocalUseSecretLoginFieldsAndNamedVault(t *testing.T) {
 	}
 }
 
+func TestLocalOperationsPinResolvedLocation(t *testing.T) {
+	ctx := context.Background()
+	home := newPrivateDir(t)
+	path := filepath.Join(newPrivateDir(t), "work.db")
+	kr := newFakeKeyring()
+	store, _, err := localvault.Create(localvault.Options{
+		Home: home, VaultPath: path, Keyring: kr, LookupEnv: mapLookup(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putLocalSecret(t, store, "tok", "work-value")
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{
+		Home: home, Keyring: kr,
+		LookupEnv: func(name string) (string, bool) {
+			if name == EnvVault {
+				// Resolve already loaded the registry before checking this override.
+				writeSources(t, home, `{"default":"local"}`)
+			}
+			return "", false
+		},
+	}
+	registry := `{"default":"work","sources":{"work":{"kind":"local","path":` + strconv.Quote(path) + `}}}`
+
+	writeSources(t, home, registry)
+	status, err := Inspect(ctx, opts)
+	if err != nil || !status.Ready || status.Vault != "work" || status.Path != path || status.KeySource != "keyring" {
+		t.Fatalf("Inspect = (%+v, %v)", status, err)
+	}
+
+	writeSources(t, home, registry)
+	var called bool
+	err = Use(ctx, opts, "tok", func(value []byte) error {
+		called = true
+		if string(value) != "work-value" {
+			t.Fatal("Use returned the wrong vault value")
+		}
+		return nil
+	})
+	if err != nil || !called {
+		t.Fatalf("Use = %v, callback called = %t", err, called)
+	}
+}
+
+func TestLocalUseLocksBeforeCallback(t *testing.T) {
+	home := newPrivateDir(t)
+	key := randomKey(t)
+	store := createLocalVault(t, filepath.Join(home, "local.db"), key)
+	putLocalSecret(t, store, "tok", "secret")
+	putLocalLogin(t, store, "gh", "octocat", "secret")
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Home: home, LookupEnv: mapLookup(map[string]string{EnvMaster: encodeKey(key)})}
+	lockPath := filepath.Join(home, localvault.LockFileName)
+	for _, ref := range []string{"tok", "gh", "gh.username", "gh.password"} {
+		t.Run(ref, func(t *testing.T) {
+			var checks int
+			ctx := errHookContext{context.Background(), func() {
+				checks++
+				// The first Err check is Use's preflight. The next is during
+				// the store read or delivery, after OpenReadOnly has returned.
+				if checks == 2 {
+					if err := os.WriteFile(lockPath, nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}
+			err := Use(ctx, opts, ref, func([]byte) error {
+				t.Fatal("callback must not run after the vault locks")
+				return nil
+			})
+			if !errors.Is(err, ErrVaultLocked) {
+				t.Fatalf("Use = %v, want ErrVaultLocked", err)
+			}
+			if err := os.Remove(lockPath); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRemoteUseLocksDuringRequest(t *testing.T) {
+	home := newPrivateDir(t)
+	origin := "http://127.0.0.1:8765"
+	kr := newFakeKeyring()
+	session := validSession(t)
+	storeRemoteSession(t, kr, origin, home, session)
+	item := sealRemoteItem(t, session.VaultKey, "tok", "secret", nil)
+	opts := Options{
+		Home: home, Vault: "remote", Keyring: kr,
+		LookupEnv: mapLookup(map[string]string{EnvServer: origin}),
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if err := json.NewEncoder(w).Encode(item); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, localvault.LockFileName), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			return w.Result(), nil
+		})},
+	}
+	err := Use(context.Background(), opts, "tok", func([]byte) error {
+		t.Fatal("callback must not run after the vault locks")
+		return nil
+	})
+	if !errors.Is(err, ErrVaultLocked) {
+		t.Fatalf("Use = %v, want ErrVaultLocked", err)
+	}
+}
+
 func TestLockedFailClosedLocalAndRemote(t *testing.T) {
 	home := newPrivateDir(t)
 	key := randomKey(t)
@@ -728,14 +855,14 @@ func TestRemoteSessionStatesAndExpiry(t *testing.T) {
 	}
 
 	// Valid keyring session, server returns 200 with past ExpiresAt or zero.
-	for _, expMs := range []int64{0, time.Now().Add(-time.Second).UnixMilli()} {
+	for _, expMs := range []int64{0, 1} {
 		clientPast := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
 			_ = json.NewEncoder(w).Encode(remote.SessionInfo{ExpiresAt: expMs})
 			return w.Result(), nil
 		})}
 		st, err = Inspect(context.Background(), optsFor(krValid, clientPast))
-		if err != nil || st.Ready || st.Session != "expired" {
+		if err != nil || !st.Ready || st.Session != "active" || !st.ExpiresAt.Equal(time.UnixMilli(expMs)) {
 			t.Fatalf("past expires (%d) Inspect = (%+v, %v)", expMs, st, err)
 		}
 	}

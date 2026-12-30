@@ -158,16 +158,6 @@ func (o Options) lookup() func(string) (string, bool) {
 	return os.LookupEnv
 }
 
-func (o Options) localVaultOptions() localvault.Options {
-	return localvault.Options{
-		LookupEnv: o.LookupEnv,
-		Keyring:   o.Keyring,
-		Home:      o.Home,
-		Vault:     o.Vault,
-		VaultPath: o.VaultPath,
-	}
-}
-
 // Location is a resolved vault selection produced without opening SQLite,
 // reading the keyring, or contacting the network.
 type Location struct {
@@ -177,6 +167,15 @@ type Location struct {
 	Path   string
 	Origin string
 	Reason Reason
+}
+
+func (loc Location) localOpenOptions(opts Options) localvault.Options {
+	return localvault.Options{
+		LookupEnv: opts.LookupEnv,
+		Keyring:   opts.Keyring,
+		Home:      loc.Home,
+		VaultPath: loc.Path,
+	}
 }
 
 // Status is a strictly read-only diagnostic snapshot of a vault. It never
@@ -224,16 +223,11 @@ func Resolve(opts Options) (Location, error) {
 		if !filepath.IsAbs(opts.VaultPath) {
 			return Location{}, errf("explicit vault path must be absolute", nil, ErrInvalidConfig)
 		}
-		lvLoc, err := localvault.ResolvePath(opts.localVaultOptions())
-		if err != nil {
-			return Location{}, err
-		}
 		return Location{
-			Home:   lvLoc.Home,
-			Name:   lvLoc.Name,
+			Home:   home,
 			Kind:   KindLocal,
-			Path:   lvLoc.Path,
-			Reason: lvLoc.Reason,
+			Path:   opts.VaultPath,
+			Reason: ReasonExplicitPath,
 		}, nil
 	}
 	sources, err := localvault.LoadSources(home)
@@ -263,16 +257,15 @@ func Resolve(opts Options) (Location, error) {
 	}
 	switch entry.Kind {
 	case KindLocal:
-		lvLoc, err := localvault.ResolvePath(opts.localVaultOptions())
-		if err != nil {
-			return Location{}, err
+		if !filepath.IsAbs(entry.Path) {
+			return Location{}, errf("local vault has no usable path", nil, ErrInvalidConfig)
 		}
 		return Location{
-			Home:   lvLoc.Home,
-			Name:   lvLoc.Name,
+			Home:   home,
+			Name:   name,
 			Kind:   KindLocal,
-			Path:   lvLoc.Path,
-			Reason: lvLoc.Reason,
+			Path:   entry.Path,
+			Reason: reason,
 		}, nil
 	case KindSync:
 		return Location{}, ErrSyncUnsupported
@@ -308,6 +301,7 @@ func Inspect(ctx context.Context, opts Options) (Status, error) {
 	}
 	status.Locked = localvault.IsLocked(home)
 
+	opts.Home = home
 	loc, err := Resolve(opts)
 	if err != nil {
 		status.Error = err.Error()
@@ -347,7 +341,7 @@ func inspectLocal(opts Options, loc Location, status *Status) {
 		status.Error = local.ErrStoreNotFound.Error()
 		return
 	}
-	lvOpts := opts.localVaultOptions()
+	lvOpts := loc.localOpenOptions(opts)
 	keySrc, err := localvault.KeySource(lvOpts, loc.Path)
 	if err != nil {
 		status.Ready = false
@@ -391,11 +385,17 @@ func Use(ctx context.Context, opts Options, ref string, fn func(value []byte) er
 	if localvault.IsLocked(loc.Home) {
 		return ErrVaultLocked
 	}
+	deliver := func(value []byte) error {
+		if localvault.IsLocked(loc.Home) {
+			return ErrVaultLocked
+		}
+		return fn(value)
+	}
 	switch loc.Kind {
 	case KindLocal:
-		return useLocal(ctx, opts, ref, fn)
+		return useLocal(ctx, loc.localOpenOptions(opts), ref, deliver)
 	case KindRemote:
-		return useRemote(ctx, opts, loc, ref, fn)
+		return useRemote(ctx, opts, loc, ref, deliver)
 	case KindSync:
 		return ErrSyncUnsupported
 	default:
@@ -403,8 +403,8 @@ func Use(ctx context.Context, opts Options, ref string, fn func(value []byte) er
 	}
 }
 
-func useLocal(ctx context.Context, opts Options, ref string, fn func(value []byte) error) error {
-	store, err := localvault.OpenReadOnly(opts.localVaultOptions())
+func useLocal(ctx context.Context, opts localvault.Options, ref string, fn func(value []byte) error) error {
+	store, err := localvault.OpenReadOnly(opts)
 	if err != nil {
 		return err
 	}

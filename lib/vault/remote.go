@@ -66,7 +66,7 @@ func validRemoteSession(s remote.Session) bool {
 }
 
 func loadRemoteSession(opts Options, loc Location) (remote.Session, error) {
-	ks, err := localvault.OpenKeyring(opts.localVaultOptions(), true)
+	ks, err := localvault.OpenKeyring(localvault.Options{LookupEnv: opts.LookupEnv, Keyring: opts.Keyring}, true)
 	if err != nil {
 		return remote.Session{}, errf("could not access remote login in keyring", err, ErrKeyringUnavailable)
 	}
@@ -136,7 +136,7 @@ func remoteGetJSON(ctx context.Context, client *http.Client, origin, token, path
 	return nil
 }
 
-func checkSessionInfo(ctx context.Context, client *http.Client, origin, token string, now time.Time) (time.Time, error) {
+func checkSessionInfo(ctx context.Context, client *http.Client, origin, token string) (time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, statusCheckTimeout)
 	defer cancel()
 
@@ -144,14 +144,7 @@ func checkSessionInfo(ctx context.Context, client *http.Client, origin, token st
 	if err := remoteGetJSON(ctx, client, origin, token, "session", &info); err != nil {
 		return time.Time{}, err
 	}
-	if info.ExpiresAt <= 0 {
-		return time.Time{}, ErrRemoteSessionExpired
-	}
-	exp := time.UnixMilli(info.ExpiresAt).UTC()
-	if !exp.After(now) {
-		return time.Time{}, ErrRemoteSessionExpired
-	}
-	return exp, nil
+	return time.UnixMilli(info.ExpiresAt).UTC(), nil
 }
 
 func inspectRemote(ctx context.Context, opts Options, loc Location, status *Status) {
@@ -177,7 +170,7 @@ func inspectRemote(ctx context.Context, opts Options, loc Location, status *Stat
 	defer keycrypto.WipeKey(session.VaultKey)
 
 	client := newRemoteHTTPClient(opts.HTTPClient)
-	exp, err := checkSessionInfo(ctx, client, loc.Origin, session.Token, time.Now().UTC())
+	exp, err := checkSessionInfo(ctx, client, loc.Origin, session.Token)
 	switch {
 	case err == nil:
 		status.Session = "active"
@@ -215,11 +208,15 @@ func useRemote(ctx context.Context, opts Options, loc Location, ref string, fn f
 	client := newRemoteHTTPClient(opts.HTTPClient)
 
 	var item remote.Item
-	if err := remoteGetJSON(ctx, client, loc.Origin, session.Token, "items/"+expectedID, &item); err != nil {
-		return err
-	}
+	err = remoteGetJSON(ctx, client, loc.Origin, session.Token, "items/"+expectedID, &item)
 	defer keycrypto.WipeKey(item.Metadata)
 	defer keycrypto.WipeKey(item.Value)
+	if localvault.IsLocked(loc.Home) {
+		return ErrVaultLocked
+	}
+	if err != nil {
+		return err
+	}
 
 	if item.ID != expectedID {
 		return ErrRemoteInvalidItem

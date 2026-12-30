@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/awnumar/memguard v0.23.0
 	github.com/lidessen/keyref/lib v0.0.0
-	github.com/lidessen/keyref/proto v0.0.0-20261113110209-c610494cd11e
+	github.com/lidessen/keyref/proto v0.0.0-20261208155539-2e66a74f7d6c
 	github.com/zalando/go-keyring v0.2.8
 	modernc.org/sqlite v1.64.0
 )
