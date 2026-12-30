@@ -12,6 +12,9 @@ require (
 	modernc.org/sqlite v1.64.0
 )
 
+// Use the checkout's wire contract even when the workspace is disabled.
+replace github.com/lidessen/keyref/proto => ../proto
+
 require (
 	github.com/awnumar/memcall v0.5.0 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
