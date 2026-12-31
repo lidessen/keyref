@@ -85,6 +85,7 @@ var helpRoutes = map[string][]string{
 	"sync":          {"sync"},
 	"init":          {"init"},
 	"set":           {"set"},
+	"generate":      {"generate"},
 	"import-env":    {"import-env"},
 	"rename":        {"rename"},
 	"delete":        {"delete"},

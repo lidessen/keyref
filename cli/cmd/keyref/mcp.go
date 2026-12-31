@@ -21,16 +21,17 @@ import (
 	"github.com/lidessen/keyref/cli/internal/source"
 	"github.com/lidessen/keyref/lib/exec"
 	"github.com/lidessen/keyref/lib/local"
+	"github.com/lidessen/keyref/lib/secret"
 )
 
 // `keyref mcp` serves the vault over stdio as an MCP-compatible JSON-RPC
 // 2.0 server (design.md §7.8, §13 Phase 2, §17.5). The tool surface is
-// exactly list / get / exec and the exec tool is semantically identical
-// to `keyref exec`: the same runExecCore performs the policy checks, the
-// spawn, the injection and the redaction. The source is selected once at
-// startup and never changes for the session. Tool arguments carry refs —
-// never secret values — and every result returns redacted output plus an
-// exit code; tool-level failures are results with isError, never panics
+// list / get / exec (plus generate on local vaults) and the exec tool is
+// semantically identical to `keyref exec`: the same runExecCore performs the
+// policy checks, the spawn, the injection and the redaction. The source is
+// selected once at startup and never changes for the session. Tool arguments
+// carry refs — never secret values — and every result returns redacted output
+// plus an exit code; tool-level failures are results with isError, never panics
 // and never writes to the process stderr an MCP client cannot see.
 
 // mcpProtocolVersion is the MCP protocol version this server speaks.
@@ -90,8 +91,8 @@ const mcpCredentialTypes = "Credential types include secret (a single API key, t
 const mcpDiscovery = "Discover entries with list before calling exec. Optionally filter by type or url."
 const mcpInjection = "For a login item, use REF.username and REF.password individually in env or stdin_ref, or use {{keyref:REF.username}} and {{keyref:REF.password}} in argv (requires allow_argv and item policy). For a local SSH item, pass ssh_ref to use an ephemeral ssh-agent or askpass broker."
 
-func mcpTools() []mcpTool {
-	return []mcpTool{
+func mcpTools(kind source.Kind) []mcpTool {
+	tools := []mcpTool{
 		{
 			Name: "list",
 			Description: "List the items of the selected vault with masked metadata and any expected consumer commands for local items. " +
@@ -120,6 +121,23 @@ func mcpTools() []mcpTool {
 				`},"required":["argv"],"additionalProperties":false}`),
 		},
 	}
+	if kind == source.KindLocal {
+		tools = append(tools, mcpTool{
+			Name: "generate",
+			Description: "Generate a random strong password and store it directly in the local vault without returning plaintext, mask, or length. " +
+				"Fails if the ref already exists (never overwrites). " + refNotSecret,
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
+				`"ref":{"type":"string","description":"the new item ref, e.g. db-admin-password"},` +
+				`"type":{"type":"string","enum":["secret","login"],"description":"credential type (default: secret)"},` +
+				`"username":{"type":"string","description":"username (required when type is login, forbidden when type is secret)"},` +
+				`"url":{"type":"string","description":"optional URL (login items only)"},` +
+				`"description":{"type":"string","description":"description stored in entry metadata"},` +
+				`"length":{"type":"integer","minimum":8,"maximum":128,"description":"password length (default: 16, range: 8..128)"},` +
+				`"charset":{"type":"string","enum":["full","alnum"],"description":"character set (default: full)"}` +
+				`},"required":["ref"],"additionalProperties":false}`),
+		})
+	}
+	return tools
 }
 
 // mcpServer holds one MCP session: the data directory and the source
@@ -222,7 +240,7 @@ func (s *mcpServer) dispatch(method string, params json.RawMessage) (any, *mcpEr
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": mcpTools()}, nil
+		return map[string]any{"tools": mcpTools(s.spec.Kind)}, nil
 	case "tools/call":
 		return s.toolsCall(params)
 	default:
@@ -305,8 +323,14 @@ func (s *mcpServer) toolsCall(params json.RawMessage) (result any, rpcErr *mcpEr
 		return s.toolGet(p.Arguments)
 	case "exec":
 		return s.toolExec(p.Arguments)
+	case "generate":
+		return s.toolGenerate(p.Arguments)
 	default:
-		return mcpErrorResult(2, fmt.Sprintf("keyref: unknown tool %q (available: list, get, exec)", p.Name)), nil
+		available := "list, get, exec"
+		if s.spec.Kind == source.KindLocal {
+			available = "list, get, exec, generate"
+		}
+		return mcpErrorResult(2, fmt.Sprintf("keyref: unknown tool %q (available: %s)", p.Name, available)), nil
 	}
 }
 
@@ -509,6 +533,69 @@ func (s *mcpServer) toolExec(args json.RawMessage) (any, *mcpError) {
 	return textResult(string(data), code != 0), nil
 }
 
+// mcpGenerateArgs is the generate tool's argument object. Policy flags and
+// vault selection are deliberately absent from the MCP surface.
+type mcpGenerateArgs struct {
+	Ref         string  `json:"ref"`
+	Type        *string `json:"type"`
+	Username    *string `json:"username"`
+	URL         *string `json:"url"`
+	Description *string `json:"description"`
+	Length      *int    `json:"length"`
+	Charset     *string `json:"charset"`
+}
+
+// toolGenerate generates a strong random password and stores it atomically
+// (create-only, opaque mask "***") in a local vault. It rejects non-local
+// sessions and never returns plaintext, mask, or length.
+func (s *mcpServer) toolGenerate(args json.RawMessage) (any, *mcpError) {
+	if err := s.spec.CheckOperation("generate"); err != nil {
+		return mcpErrorResult(2, "keyref: "+err.Error()), nil
+	}
+	var a mcpGenerateArgs
+	if len(args) == 0 {
+		return mcpErrorResult(2, `keyref: generate requires {"ref": "..."}`), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&a); err != nil {
+		return mcpErrorResult(2, "keyref: invalid generate arguments: "+err.Error()), nil
+	}
+	if a.Ref == "" {
+		return mcpErrorResult(2, `keyref: generate requires {"ref": "..."}`), nil
+	}
+	req := generateRequest{
+		Ref:      a.Ref,
+		Type:     "secret",
+		Username: a.Username,
+		Length:   secret.DefaultPasswordLength,
+		Charset:  secret.CharsetFull,
+	}
+	if a.Type != nil {
+		req.Type = *a.Type
+	}
+	if a.URL != nil {
+		req.URL = *a.URL
+	}
+	if a.Description != nil {
+		req.Description = *a.Description
+	}
+	if a.Length != nil {
+		req.Length = *a.Length
+	}
+	if a.Charset != nil {
+		req.Charset = *a.Charset
+	}
+	if code, err := generateLocalEntry(s.p, s.spec, req); err != nil {
+		return mcpErrorResult(code, "keyref: "+err.Error()), nil
+	}
+	data, err := marshalJSON(writeReceipt{Action: "generate", Vault: s.spec.Name, Ref: req.Ref})
+	if err != nil {
+		return mcpErrorResult(1, "keyref: "+err.Error()), nil
+	}
+	return textResult(string(data), false), nil
+}
+
 // approvalTimeoutFromSeconds maps the exec tool's timeout (seconds) to
 // a duration, clamped to the server's 120-second window (protocol
 // §6.19: expires_at − now ≤ 120000); 0 means the default.
@@ -532,7 +619,7 @@ func cmdMCP(args []string) int {
 	sourceName := fs.String("vault", "", "vault to serve")
 	doc := commandHelp{
 		args:    "[--vault NAME]",
-		summary: "Serve list, get, and exec over stdio as an MCP JSON-RPC server. The selected vault stays fixed for the session. Pass refs only.",
+		summary: "Serve list, get, exec (and generate on local vaults) over stdio as an MCP JSON-RPC server. The selected vault stays fixed for the session. Pass refs only.",
 		groups: []flagGroup{
 			{"Vault", []string{"vault NAME"}},
 		},

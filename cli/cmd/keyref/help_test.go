@@ -14,6 +14,8 @@ func TestStructuredHelp(t *testing.T) {
 		{"help", "credential types:"},
 		{"set --help", "--type secret|login|ssh"},
 		{"set -h", "Entry type & fields:"},
+		{"generate --help", "--charset"},
+		{"help generate", "--length"},
 		{"exec --help", "REF.username"},
 		{"ssh --help", "keyref ssh prod -- ls --help"},
 		{"list --help", "--type"},

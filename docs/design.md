@@ -1489,6 +1489,12 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 - `--description TEXT` 与 `--allow-host HOST`（可重复）写进这一行的 meta。掩码按 §6.1 的规则在这时算好。
 - **策略只能随一次 `set` 写入**，也就是随一个新的秘密值。没有「只改策略、不换值」的命令：不知道秘密值的调用方（比如 agent）没法在保留秘密的同时放宽它的策略。
 
+**`generate <ref>`（仅本地库）。** 使用 `crypto/rand` 无偏拒绝采样与 Fisher-Yates 洗牌直接在受保护内存（`secret.Plaintext`）中生成随机强密码，并在同一 SQLite 写事务内原子仅创建写入（已存在返回 `ErrEntryExists`，不覆盖旧值、meta 或策略，无 `--replace` / `--overwrite`）。
+
+- 支持 `--type secret|login`（默认 `secret`；拒绝 `ssh`/`passkey`）、`--length`（默认 16，范围 8–128）、`--charset full|alnum`（默认 `full`），以及与 `set` 相同的 `--description` / `--expect-command` / `--allow-host` / `--allow-argv`。
+- 不读 stdin、不提示输入密码、不接受 `--raw`。
+- meta 中的 `masked` 强制写为 `***`，不泄漏前缀、尾四位或长度。文本回执为 `Generated <vault>/<ref>`，JSON 回执为 `{"action":"generate","vault":"<vault>","ref":"<ref>"}`。
+
 **`list` / `get`。** 只解 meta，不碰 secret（§16）。三种库共用元数据结构，包含 `vault`、`ref`、`type` 和 `masked` 等字段。`type` 表示凭据类型，本地普通值为 `secret`，登录条目为 `login`，SSH 条目为 `ssh`。
 
 **`rename <old-ref> <new-ref> [--vault NAME]`。** 在一个本地库的写事务中移动条目。新 ref 必须合法且未占用。由于两份密文的 AAD 都绑定行 id，库用新 id 重新加密条目值与 meta，并保留登录元数据、原更新时间和执行策略。旧格式缺失的 meta 会在新 ref 下补齐，未知的旧更新时间继续为零。成功消耗一次写入额度并返回两个 ref。目标冲突和事务回滚会保留原条目。
@@ -1510,7 +1516,7 @@ meta 与 secret 用不同的钥匙、不同的 AAD 标签（都绑定 `store id`
 
 ### 17.5 MCP
 
-`keyref mcp [--vault NAME]` 启动时选定一个 local 或 sync vault，并在会话中固定库及路径。三个工具为 `list`、`get`、`exec`。
+`keyref mcp [--vault NAME]` 启动时选定一个 local 或 sync vault，并在会话中固定库及路径。sync 会话的工具为 `list`、`get`、`exec`；local 会话额外提供 `generate`（仅限本地库、仅创建写入、拒绝 `vault` 与策略参数，回执仅含 `action`/`vault`/`ref`，不返回明文、掩码或长度）。
 
 工具结果的文本内容承载紧凑 JSON。`exec` 返回 `exit_code`、`stdout` 和 `stderr`，其中包含脱敏的捕获输出和执行诊断。工具错误可返回 `exit_code` 与 `message`。
 

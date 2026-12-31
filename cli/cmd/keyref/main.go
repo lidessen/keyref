@@ -114,6 +114,8 @@ func dispatch(cmd string, args []string) int {
 		return cmdInit(args)
 	case "set":
 		return cmdSet(args)
+	case "generate":
+		return cmdGenerate(args)
 	case "import-env":
 		return cmdImportEnv(args)
 	case "rename":
@@ -192,7 +194,7 @@ credential types:
   passkey               local-only WebAuthn passkey (metadata inspection, policy, rename, delete; never revealed/injected/pushed)
 
 core commands:
-  set, get, list, ssh, passkey, exec, import-env, rename, delete
+  set, generate, get, list, ssh, passkey, exec, import-env, rename, delete
 
 vaults & tools:
   init, status, doctor, lock, unlock, vault, remote, push, pull, server, mcp, update, version

@@ -28,7 +28,7 @@ import (
 
 	"github.com/lidessen/keyref/lib/secret"
 	keycrypto "github.com/lidessen/keyref/proto/crypto"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 var (
@@ -193,6 +193,13 @@ type PutOptions struct {
 	Host             string
 	Port             int
 	Passphrase       []byte // caller retains ownership and wipes it
+	// RequireNew makes Put create-only: if ref already exists, Put returns
+	// ErrEntryExists inside the same write transaction without modifying
+	// the existing value, meta, description, or policy.
+	RequireNew bool
+	// OpaqueMask forces the sealed meta mask to "***" instead of calling
+	// Mask(value), preventing any prefix or suffix leak.
+	OpaqueMask bool
 }
 
 // maskPrefixes is the §6.1 longest-prefix table used for non-password
@@ -658,6 +665,8 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 			return false, err
 		}
 		defer keycrypto.WipeKey(stored)
+	} else if opts.OpaqueMask {
+		m.Masked = "***"
 	} else {
 		m.Masked = Mask(value)
 	}
@@ -708,6 +717,9 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 		return false, sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not read the entry", err)
 	}
 	if exists != 0 {
+		if opts.RequireNew {
+			return false, ErrEntryExists
+		}
 		var oldMeta []byte
 		var metaNull bool
 		if err := tx.QueryRowContext(ctx, "SELECT substr(meta,1,?), meta IS NULL FROM entries WHERE id = ?", maxMeta+1, id).Scan(&oldMeta, &metaNull); err != nil {
@@ -719,7 +731,18 @@ func (s *Store) Put(ctx context.Context, ref string, value []byte, opts PutOptio
 			}
 		}
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO entries(id,meta,blob) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, blob=excluded.blob", id, metaBlob, blob)
+	if opts.RequireNew {
+		_, err = tx.ExecContext(ctx, "INSERT INTO entries(id,meta,blob) VALUES (?,?,?)", id, metaBlob, blob)
+		if err != nil {
+			var sqliteErr *sqlite.Error
+			if errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 19 { // SQLITE_CONSTRAINT
+				return false, ErrEntryExists
+			}
+			return false, sqlFailure(ctx, ErrInvalidStore, "invalid local vault: could not insert the entry", err)
+		}
+	} else {
+		_, err = tx.ExecContext(ctx, "INSERT INTO entries(id,meta,blob) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, blob=excluded.blob", id, metaBlob, blob)
+	}
 	if err == nil {
 		err = tx.Commit()
 	}

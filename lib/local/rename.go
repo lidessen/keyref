@@ -8,7 +8,8 @@ import (
 	keycrypto "github.com/lidessen/keyref/proto/crypto"
 )
 
-// ErrEntryExists means that a rename would overwrite an existing entry.
+// ErrEntryExists means that a create-only write or rename would overwrite an
+// existing entry.
 var ErrEntryExists = errors.New("destination ref already exists")
 
 // Rename atomically changes an entry's ref in this vault. It preserves the

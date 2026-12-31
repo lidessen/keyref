@@ -16,6 +16,7 @@ Commands (design §12.2 and §17, implemented):
 | --- | --- |
 | `keyref init` | Create the local vault; the master key goes to the OS keyring |
 | `keyref set <ref>` | Store a secret read from stdin (`--raw` keeps every byte) in the selected writable vault |
+| `keyref generate <ref>` | Generate a random strong password and store it directly in a local vault (create-only, opaque mask `***`, never outputs plaintext/mask/length) |
 | `keyref import-env --file PATH --map NAME=REF` | Import explicitly selected assignments into a local vault |
 | `keyref get <ref>` | Masked metadata as text or JSON. The `--reveal` mode is local-only, requires terminal confirmation, and writes raw bytes |
 | `keyref rename <old-ref> <new-ref> [--vault NAME]` | Change an entry's ref within one local vault |
@@ -34,7 +35,7 @@ Commands (design §12.2 and §17, implemented):
 | `keyref --version` | Print the CLI version; the MCP `serverInfo.version` is the same value |
 | `keyref sync` | Pull the ciphertext within the granted scope |
 | `keyref server` | View or set the sync server URL |
-| `keyref mcp [--vault NAME]` | JSON-RPC 2.0 (MCP) over stdio: the tools are only `list` / `get` / `exec`, with a single vault (design §7.8). The selected local or sync vault is fixed for the session. Remote vaults are unavailable through MCP (design §17.5) |
+| `keyref mcp [--vault NAME]` | JSON-RPC 2.0 (MCP) over stdio: tools are `list` / `get` / `exec`, plus `generate` on local vaults, with a single vault (design §7.8). The selected local or sync vault is fixed for the session. Remote vaults are unavailable through MCP (design §17.5) |
 
 On the paired vault there is no `reveal`, no `export` and no `--print`; the JSON of `get` has no `value` field.
 
@@ -67,6 +68,8 @@ MCP returns compact JSON in the text content of tool results. An `exec` result c
 ```sh
 keyref init                                   # create the local vault
 keyref set my-ref < /path/to/secret-input     # store a secret, read from stdin
+keyref generate db-pass                       # generate and store a strong password (local only, create-only)
+keyref generate app-login --type login --username admin --url https://example.com --length 24 --charset alnum
 keyref set my-ref --description "docs proxy" < key
 keyref get my-ref                             # ref, name, description, type, mask
 keyref get my-ref --reveal                    # the raw bytes, nothing else

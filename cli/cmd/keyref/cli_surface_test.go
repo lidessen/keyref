@@ -94,6 +94,8 @@ func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
 		{"get extra arg", []string{"get", "one", "two"}, "get"},
 		{"set missing ref", []string{"set"}, "set"},
 		{"set unknown flag", []string{"set", "--bogus"}, "set"},
+		{"generate missing ref", []string{"generate"}, "generate"},
+		{"generate unknown flag", []string{"generate", "--bogus"}, "generate"},
 		{"list unknown flag", []string{"list", "--bogus"}, "list"},
 		{"list extra arg", []string{"list", "extra"}, "list"},
 		{"status unknown flag", []string{"status", "--bogus"}, "status"},
@@ -178,7 +180,7 @@ func TestUsageErrorsAreConciseAndSideEffectFree(t *testing.T) {
 func TestMultiLevelHelpSharesCommandDefinitions(t *testing.T) {
 	routes := [][]string{
 		{"version"}, {"server"}, {"server", "set"}, {"pair"}, {"session"}, {"sync"}, {"init"},
-		{"set"}, {"import-env"}, {"rename"}, {"delete"}, {"list"}, {"get"},
+		{"set"}, {"generate"}, {"import-env"}, {"rename"}, {"delete"}, {"list"}, {"get"},
 		{"status"}, {"lock"}, {"unlock"}, {"ssh"}, {"exec"}, {"doctor"},
 		{"mcp"}, {"update"}, {"push"}, {"pull"}, {"decider"}, {"decider", "run"},
 		{"vault"}, {"vault", "list"}, {"vault", "default"}, {"vault", "add"}, {"vault", "remove"},
@@ -393,6 +395,10 @@ func TestStaticFlagValidationIsSideEffectFree(t *testing.T) {
 		{"set invalid port", []string{"set", "prod", "--type", "ssh", "--port", "65536"}, "set", "--port must be between 0 and 65535"},
 		{"set ssh url conflict", []string{"set", "prod", "--type", "ssh", "--url", "https://example.test"}, "set", "--url cannot be combined"},
 		{"set secret login conflict", []string{"set", "prod", "--type", "secret", "--username", "person"}, "set", "--type secret cannot be combined"},
+		{"generate invalid length", []string{"generate", "prod", "--length", "7"}, "generate", "between 8 and 128"},
+		{"generate invalid charset", []string{"generate", "prod", "--charset", "hex"}, "generate", "charset must be"},
+		{"generate ssh rejected", []string{"generate", "prod", "--type", "ssh"}, "generate", "not supported by generate"},
+		{"generate overwrite rejected", []string{"generate", "prod", "--overwrite"}, "generate", "unknown flag: --overwrite"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
