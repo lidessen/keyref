@@ -72,6 +72,16 @@ scripts/docker-up.sh / scripts/docker-down.sh
 
 Server environment: `KEYREF_DATA`, `KEYREF_LISTEN`, `KEYREF_ENFORCE_QUOTAS=1` (hosted behaviour: quotas on, PoW required), `KEYREF_DOMAIN` (ACME/HTTPS), `KEYREF_ACME_EMAIL`. CLI: `KEYREF_SERVER` (origin override), `KEYREF_KEYRING_DIR`.
 
+## Testing and verification (`T0`–`T4`)
+
+Follow `/Users/lidessen/workspaces/standards/testing.md` as the single source of truth: **Three-Pillar Orthogonal Verification** — a thin deterministic floor, expanded cross-family multi-model semantic review, and real-surface verification.
+
+- **Hard invariants (mandatory, high density):** keyref security/crypto invariants — `proto/crypto` golden vectors, local vault atomicity/isolation, redaction and the fail-closed exec broker — must stay densely covered. Still avoid coverage chasing, non-contractual CLI prose assertions, and private-function mirror tests.
+- **T0 iterate:** run the narrowest single test/package.
+- **T1 pre-commit:** run global `go vet` across all five modules, then `go test -C <mod> ./...` only for affected module(s); widen to `lib`/`cli`/`server` when `proto` changes. Use `-race` only on touched concurrent/stateful paths. Respect the Go test cache — no habitual `-count=1` except while debugging flaky tests or external-binary/e2e cache blind spots. Pure non-executable docs/comments need zero code tests.
+- **T2/T3:** reuse a valid same-tree T1 receipt without rerunning unchanged green suites.
+- **T4 (CI/release/cross-module wire changes):** full five-module `go test`, plus `go test -C cli -tags=e2e ./e2e` and `GOWORK=off go build -C cli ./...`.
+
 ## Architecture
 
 ### Roles
